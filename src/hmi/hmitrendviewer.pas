@@ -507,7 +507,9 @@ begin
   FToolbar.Align := alTop;
   FToolbar.Height := 30;
   FToolbar.ShowCaptions := True;
-  FToolbar.OnClick := @ToolbarClick;
+  // 注意：TToolButton 是 TGraphicControl，点击时只触发按钮自己的 OnClick
+  // （Sender = 按钮），不会触发 TToolBar.OnClick。事件必须逐个绑到按钮上，
+  // 否则所有工具栏按钮（在线/历史/组态/导出/保存/重载）点击都没有反应。
 
   FStatusLabel := TLabel.Create(Self);
   FStatusLabel.Parent := Self;
@@ -535,17 +537,26 @@ begin
 end;
 
 procedure THMITrendViewer.BuildToolbar;
-var
-  b: TToolButton;
+
+  function AddButton(const ACaption, AHint: string; ATag: Integer): TToolButton;
+  begin
+    Result := TToolButton.Create(FToolbar);
+    Result.Parent := FToolbar;
+    Result.Caption := ACaption;
+    Result.Hint := AHint;
+    Result.Tag := ATag;
+    Result.OnClick := @ToolbarClick;
+  end;
+
 begin
   while FToolbar.ButtonCount > 0 do
     FToolbar.Buttons[0].Free;
-  b := TToolButton.Create(FToolbar); b.Parent := FToolbar; b.Caption := '在线'; b.Tag := 0; b.Hint := '切换到在线实时模式';
-  b := TToolButton.Create(FToolbar); b.Parent := FToolbar; b.Caption := '历史'; b.Tag := 1; b.Hint := '切换到历史查询模式';
-  b := TToolButton.Create(FToolbar); b.Parent := FToolbar; b.Caption := '组态'; b.Tag := 2; b.Hint := '打开曲线组态窗口（添加/删除曲线、设置颜色与点样式）';
-  b := TToolButton.Create(FToolbar); b.Parent := FToolbar; b.Caption := '导出'; b.Tag := 3; b.Hint := '导出曲线数据为 CSV';
-  b := TToolButton.Create(FToolbar); b.Parent := FToolbar; b.Caption := '保存'; b.Tag := 5; b.Hint := '把当前曲线配置保存到 INI';
-  b := TToolButton.Create(FToolbar); b.Parent := FToolbar; b.Caption := '重载'; b.Tag := 4; b.Hint := '从 INI 重载曲线配置';
+  AddButton('在线', '切换到在线实时模式', 0);
+  AddButton('历史', '切换到历史查询模式', 1);
+  AddButton('组态', '打开曲线组态窗口（添加/删除曲线、设置颜色与点样式）', 2);
+  AddButton('导出', '导出曲线数据为 CSV', 3);
+  AddButton('保存', '把当前曲线配置保存到 INI', 5);
+  AddButton('重载', '从 INI 重载曲线配置', 4);
 end;
 
 procedure THMITrendViewer.ToolbarClick(Sender: TObject);
