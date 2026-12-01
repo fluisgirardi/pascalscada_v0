@@ -217,6 +217,12 @@ history playback. This snapshot is **experimental / test stage**
 - `SampleInterval` (ms) is the acquisition period, `TimeRange` (ms) is the
   chart refresh period, and `MaxPoints` caps each collection with FIFO
   overwrite. These three are independent.
+- The Y axis is controlled by `AutoAxis` (default `True`, auto-scale to the
+  data), `AxisMin` (default 0) and `AxisMax` (default 100, used only when
+  `AutoAxis=False`). An invalid range (`AxisMax <= AxisMin`) falls back to
+  auto-scale instead of locking the chart to TAChart's `-1..1` degenerate
+  extent. These three can also be edited in the "组态" dialog and are saved
+  to / restored from the INI.
 - Curves can be configured with **no code**: at design time through the
   published `Curves` collection, or at runtime through the "组态"
   configuration dialog (multi-select/batch add, custom colors, point styles,

@@ -10,6 +10,7 @@
   - 运行时扫描窗体上已创建的 TPLCNumber 标签，可多选批量加入趋势控件。
   - 颜色支持系统标准色下拉 + TColorDialog 自定义任意颜色。
   - 「应用到全部曲线」把当前曲线的样式一次套到所有曲线，曲线多时不用逐条设。
+  - 窗口底部可设置 Y 轴范围：自动缩放 / 固定 AxisMin~AxisMax，随 INI 一起保存。
   - 保存/加载 INI 后可删除 FormCreate 里 AddTag 之类的代码。
   - 界面由 BuildUI 建控件、InitViewer 填数据，均在 FViewer 赋值后显式调用，
     避免 CreateNew 的 OnCreate 触发过早导致列表为空。
@@ -56,6 +57,11 @@ type
     pnlPointColor: TPanel;
     chkUseRightAxis: TCheckBox;
     chkVisible: TCheckBox;
+    grpAxis: TGroupBox;
+    chkAutoAxis: TCheckBox;
+    edAxisMin: TEdit;
+    edAxisMax: TEdit;
+    lblAxisNote: TLabel;
     lblHint: TLabel;
     lblInfo: TLabel;
     btnAdd: TButton;
@@ -90,6 +96,10 @@ type
     procedure BtnPointFollowClick(Sender: TObject);
     procedure UseRightAxisChange(Sender: TObject);
     procedure VisibleChange(Sender: TObject);
+    procedure AutoAxisChange(Sender: TObject);
+    procedure AxisMinChange(Sender: TObject);
+    procedure AxisMaxChange(Sender: TObject);
+    procedure ShowAxisProps;
     procedure BtnApplyAllClick(Sender: TObject);
     procedure BtnSaveClick(Sender: TObject);
     procedure BtnSaveAsClick(Sender: TObject);
@@ -129,7 +139,7 @@ begin
   inherited CreateNew(AOwner);
   Caption := '趋势曲线组态 — 添加曲线 / 设置颜色与样式 / 保存配置';
   Width := 900;
-  Height := 570;
+  Height := 660;
   Position := poScreenCenter;
   BorderStyle := bsSizeable;
   // 界面由 ShowTrendConfigDialog 显式调用 BuildUI 创建：OnCreate 的触发
@@ -281,15 +291,45 @@ begin
   lblHint.WordWrap := True;
   lblHint.Caption := '提示：改动立即生效；「应用到全部曲线」可一次设置所有曲线；保存配置后下次启动无需再写代码。';
 
-  btnSave := NewButton(Self, 16, 466, 130, 30, '保存配置', @BtnSaveClick);
-  btnSaveAs := NewButton(Self, 156, 466, 120, 30, '另存为…', @BtnSaveAsClick);
-  btnLoad := NewButton(Self, 286, 466, 130, 30, '加载配置', @BtnLoadClick);
-  btnOpen := NewButton(Self, 426, 466, 110, 30, '打开…', @BtnOpenClick);
-  btnClose := NewButton(Self, 760, 466, 120, 30, '关闭', @BtnCloseClick);
+  grpAxis := TGroupBox.Create(Self);
+  grpAxis.Parent := Self;
+  grpAxis.SetBounds(16, 412, 554, 130);
+  grpAxis.Caption := '④ Y 轴数值范围（对所有曲线生效）';
+
+  chkAutoAxis := TCheckBox.Create(Self);
+  chkAutoAxis.Parent := grpAxis;
+  chkAutoAxis.SetBounds(12, 22, 300, 22);
+  chkAutoAxis.Caption := '自动缩放 Y 轴（跟随数据，默认）';
+  chkAutoAxis.OnClick := @AutoAxisChange;
+
+  NewLabel(grpAxis, 12, 50, 120, '最小值');
+  edAxisMin := TEdit.Create(Self);
+  edAxisMin.Parent := grpAxis;
+  edAxisMin.SetBounds(12, 70, 120, 24);
+  edAxisMin.OnChange := @AxisMinChange;
+
+  NewLabel(grpAxis, 152, 50, 120, '最大值');
+  edAxisMax := TEdit.Create(Self);
+  edAxisMax.Parent := grpAxis;
+  edAxisMax.SetBounds(152, 70, 120, 24);
+  edAxisMax.OnChange := @AxisMaxChange;
+
+  lblAxisNote := TLabel.Create(Self);
+  lblAxisNote.Parent := grpAxis;
+  lblAxisNote.SetBounds(290, 48, 250, 62);
+  lblAxisNote.AutoSize := False;
+  lblAxisNote.WordWrap := True;
+  lblAxisNote.Caption := '不勾选则固定到该范围；最大值须大于最小值，否则自动恢复自适应。左右 Y 轴同时生效，设置随 INI 保存。';
+
+  btnSave := NewButton(Self, 16, 556, 130, 30, '保存配置', @BtnSaveClick);
+  btnSaveAs := NewButton(Self, 156, 556, 120, 30, '另存为…', @BtnSaveAsClick);
+  btnLoad := NewButton(Self, 286, 556, 130, 30, '加载配置', @BtnLoadClick);
+  btnOpen := NewButton(Self, 426, 556, 110, 30, '打开…', @BtnOpenClick);
+  btnClose := NewButton(Self, 760, 556, 120, 30, '关闭', @BtnCloseClick);
 
   lblInfo := TLabel.Create(Self);
   lblInfo.Parent := Self;
-  lblInfo.SetBounds(16, 506, 864, 24);
+  lblInfo.SetBounds(16, 596, 864, 24);
   lblInfo.Caption := '';
 end;
 
@@ -302,6 +342,7 @@ begin
     lstCurves.ItemIndex := 0;
     ShowCurveProps;
   end;
+  ShowAxisProps;
   SetInfo('默认配置文件：' + DefaultConfigFile);
 end;
 
@@ -668,6 +709,52 @@ begin
   if FViewer <> nil then FViewer.Invalidate;
 end;
 
+procedure TfrmTrendConfig.ShowAxisProps;
+begin
+  if FViewer = nil then Exit;
+  FLoading := True;
+  try
+    chkAutoAxis.Checked := FViewer.AutoAxis;
+    edAxisMin.Text := FormatFloat('0.##', FViewer.AxisMin);
+    edAxisMax.Text := FormatFloat('0.##', FViewer.AxisMax);
+    edAxisMin.Enabled := not FViewer.AutoAxis;
+    edAxisMax.Enabled := not FViewer.AutoAxis;
+  finally
+    FLoading := False;
+  end;
+end;
+
+procedure TfrmTrendConfig.AutoAxisChange(Sender: TObject);
+begin
+  if FLoading or (FViewer = nil) then Exit;
+  FViewer.AutoAxis := chkAutoAxis.Checked;
+  edAxisMin.Enabled := not chkAutoAxis.Checked;
+  edAxisMax.Enabled := not chkAutoAxis.Checked;
+  FViewer.Invalidate;
+  if chkAutoAxis.Checked then
+    SetInfo('Y 轴已恢复自动缩放，会跟随数据的实际范围。')
+  else
+    SetInfo('Y 轴固定为 ' + edAxisMin.Text + ' ~ ' + edAxisMax.Text + '（最大必须大于最小）。');
+end;
+
+procedure TfrmTrendConfig.AxisMinChange(Sender: TObject);
+begin
+  if FLoading or (FViewer = nil) then Exit;
+  FViewer.AxisMin := StrToFloatDef(edAxisMin.Text, FViewer.AxisMin);
+  FViewer.Invalidate;
+  if FViewer.AxisMax <= FViewer.AxisMin then
+    SetInfo('最大值必须大于最小值：当前已退回自动缩放 Y 轴。');
+end;
+
+procedure TfrmTrendConfig.AxisMaxChange(Sender: TObject);
+begin
+  if FLoading or (FViewer = nil) then Exit;
+  FViewer.AxisMax := StrToFloatDef(edAxisMax.Text, FViewer.AxisMax);
+  FViewer.Invalidate;
+  if FViewer.AxisMax <= FViewer.AxisMin then
+    SetInfo('最大值必须大于最小值：当前已退回自动缩放 Y 轴。');
+end;
+
 procedure TfrmTrendConfig.BtnApplyAllClick(Sender: TObject);
 var
   i: Integer;
@@ -741,6 +828,7 @@ begin
     ScanTags(lstAvailable.Items);
     RefreshCurves;
     ShowCurveProps;
+    ShowAxisProps;
     FViewer.RefreshData;
     SetInfo('已从 ' + DefaultConfigFile + ' 加载曲线配置。');
   except
@@ -764,6 +852,7 @@ begin
         ScanTags(lstAvailable.Items);
         RefreshCurves;
         ShowCurveProps;
+        ShowAxisProps;
         FViewer.RefreshData;
         SetInfo('已从 ' + dlg.FileName + ' 加载曲线配置。');
       except

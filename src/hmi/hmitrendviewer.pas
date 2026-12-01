@@ -36,7 +36,7 @@ uses
   Classes, SysUtils, Forms, Controls, ExtCtrls, ComCtrls, StdCtrls, Buttons,
   Dialogs, Graphics, IniFiles, Math, DateUtils,
   TAGraph, TASeries, TASources, TAChartUtils, TACustomSource, TATextElements,
-  TATypes, PLCNumber, hmitagarchive;
+  TAChartAxis, TAChartAxisUtils, TATypes, PLCNumber, hmitagarchive;
 
 type
 
@@ -211,6 +211,10 @@ type
     // 这样运行时连一行 AddTag 代码都不用写；INI 不存在时保持 lfm 里的曲线。
     property AutoLoadConfig: Boolean read FAutoLoadConfig
       write FAutoLoadConfig default False;
+    // Y 轴数值范围。AutoAxis=True（默认）时 TAChart 自动跟随数据；
+    // 设为 False 后才用 AxisMin(0)/AxisMax(100) 固定范围。
+    // 上下限非法（Max <= Min）时自动退回自适应，避免 TAChart 把退化范围
+    // 展开成 -1..1 卡死曲线。运行时也可以在「组态」窗口里改这三项。
     property AxisMin: Double read FAxisMin write SetAxisMin;
     property AxisMax: Double read FAxisMax write SetAxisMax;
     property AutoAxis: Boolean read FAutoAxis write SetAutoAxis default True;
@@ -471,6 +475,12 @@ begin
   FShowLegend := True;
   FTimeFormat := 'hh:nn:ss';
   FAutoAxis := True;
+  // 固定 Y 轴时使用的默认上下限。必须给一个合法区间：若两个字段都留 0，
+  // 用户只把 AutoAxis 设为 False 而不填上下限，TAChart 会把 Min=Max=0 的
+  // 退化范围按 DEFAULT_WIDTH=2 展开成 -1..1（见 tagraph.pas GetFullExtent），
+  // 看起来就像"最大只能到 ±1"。
+  FAxisMin := 0;
+  FAxisMax := 100;
   // 历史查询区间与刷新周期无关，默认最近 1 小时。
   FHistoryStart := Now - 1 / 24;
   FHistoryEnd := Now;
@@ -562,6 +572,9 @@ begin
   FTickCount := FRefreshTicks;
   FChart.BottomAxis.OnGetMarkText := @GetMarkText;
   ApplyTimeAxis;
+  // 流式读取 lfm 属性时 setter 可能早于 FChart 建好，这里再统一套一次 Y 轴
+  // 范围（幂等），保证 AutoAxis/AxisMin/AxisMax 在启动时一定生效。
+  ApplyAxis;
   FChart.Legend.Visible := FShowLegend;
   FToolbar.Visible := FShowToolbar;
   // 设计期勾了 AutoLoadConfig 时，这里把 INI 里的曲线配置读进来，
@@ -854,13 +867,29 @@ begin
 end;
 
 procedure THMITrendViewer.ApplyAxis;
+var
+  i: Integer;
+  ax: TChartAxis;
+  fixed: Boolean;
 begin
-  FChart.LeftAxis.Range.UseMin := not FAutoAxis;
-  FChart.LeftAxis.Range.UseMax := not FAutoAxis;
-  if not FAutoAxis then
+  // 只有"关闭自动缩放"且上下限合法时才固定 Y 轴范围。
+  // 若用户仅把 AutoAxis 设成 False 却没填 AxisMin/AxisMax（两者相等或
+  // 最大值更小），TAChart 会把退化范围展开成 -1..1，把曲线死死卡在 ±1。
+  // 这种情况直接退回自动缩放，避免锁死一个无意义的范围。
+  fixed := (not FAutoAxis) and (FAxisMax > FAxisMin);
+  // 对已存在的左/右数值轴都生效（曲线勾了 UseRightAxis 时用右轴）。
+  // 只遍历实际存在的轴，不主动创建 RightAxis，避免引用不存在的轴。
+  for i := 0 to FChart.AxisList.Count - 1 do
   begin
-    FChart.LeftAxis.Range.Min := FAxisMin;
-    FChart.LeftAxis.Range.Max := FAxisMax;
+    ax := FChart.AxisList[i];
+    if not (ax.Alignment in [calLeft, calRight]) then Continue;
+    ax.Range.UseMin := fixed;
+    ax.Range.UseMax := fixed;
+    if fixed then
+    begin
+      ax.Range.Min := FAxisMin;
+      ax.Range.Max := FAxisMax;
+    end;
   end;
 end;
 
@@ -1080,6 +1109,9 @@ begin
     ini.WriteInteger('General', 'Mode', Ord(FMode));
     ini.WriteInteger('General', 'TimeRangeMs', FTimeRange);
     ini.WriteInteger('General', 'MaxPoints', FMaxPoints);
+    ini.WriteBool('General', 'AutoAxis', FAutoAxis);
+    ini.WriteFloat('General', 'AxisMin', FAxisMin);
+    ini.WriteFloat('General', 'AxisMax', FAxisMax);
     ini.WriteInteger('General', 'Count', FCurves.Count);
     for i := 0 to FCurves.Count - 1 do
     begin
@@ -1126,6 +1158,10 @@ begin
     if FTimeRange < 0 then FTimeRange := 0;
     FMaxPoints := ini.ReadInteger('General', 'MaxPoints', FMaxPoints);
     if FMaxPoints < 1 then FMaxPoints := 1;
+    // Y 轴范围：直接赋字段（不走 setter），最后统一 ApplyAxis 一次即可。
+    FAutoAxis := ini.ReadBool('General', 'AutoAxis', FAutoAxis);
+    FAxisMin := ini.ReadFloat('General', 'AxisMin', FAxisMin);
+    FAxisMax := ini.ReadFloat('General', 'AxisMax', FAxisMax);
     // 配置里的 TimeRange 是直接赋给字段的（不走 setter），这里补一次换算。
     UpdateRefreshTicks;
     FTickCount := 0;
@@ -1156,6 +1192,7 @@ begin
       end;
     end;
     RebuildSeries;
+    ApplyAxis;
     RefreshData;
   finally
     ini.Free;

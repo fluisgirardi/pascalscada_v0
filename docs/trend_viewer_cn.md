@@ -55,6 +55,31 @@ X 轴刻度源（`BottomAxis.Marks.Source`）直接绑定到这个集合，**每
 | `UseRightAxis` | `False` | 使用右侧数值轴 |
 | `Visible` | `True` | 只控制显示，不影响继续采集 |
 
+### 4.1 Y 轴数值范围（AutoAxis / AxisMin / AxisMax）
+
+Y 轴是控件级属性（对所有曲线生效，左轴与右轴同时应用），可在对象检查器
+或运行时「组态」窗口底部设置：
+
+| 属性 | 类型 / 默认 | 说明 |
+| --- | --- | --- |
+| `AutoAxis` | `Boolean` / `True` | 自动缩放：TAChart 跟随数据的实际最小/最大值 |
+| `AxisMin` | `Double` / 0 | 固定模式下的 Y 轴下限 |
+| `AxisMax` | `Double` / 100 | 固定模式下的 Y 轴上限 |
+
+- `AutoAxis=True`（默认）时 `AxisMin/AxisMax` 不生效；只有设为 `False`
+  才固定范围。数据超出固定范围的部分不会显示。
+- **`AxisMax` 必须大于 `AxisMin`**。若两者相等或最大值更小，控件会自动
+  退回自适应，不会把 Y 轴锁死在一个无意义的退化范围上。
+- 常见问题「Y 轴最大只能到 -1~1」：TAChart 在 `Min = Max` 或所有数据点
+  数值完全相同时，会用 `DEFAULT_WIDTH = 2` 把范围兜底展开成 `-1..1`
+  （见 `tagraph.pas` 的 `GetFullExtent.SetBounds`）。所以：
+  1. 只把 `AutoAxis` 设为 `False` 却不填上下限（旧版本默认 0/0）会触发它；
+  2. 即使自动缩放，若采集值一直是同一个常数（例如 demo 里 tag 恒为 0），
+     也会出现同样的 ±1 范围。
+  解决办法：设一个明确的 `AxisMin/AxisMax`（如 0~100），或让数据有变化。
+- 这三项会随「保存配置」写入 INI（`General/AutoAxis`、`AxisMin`、
+  `AxisMax`），加载配置与启动时自动恢复。
+
 ## 5. 三种配置方式
 
 ### 5.1 设计期零代码（推荐）
@@ -67,6 +92,9 @@ X 轴刻度源（`BottomAxis.Marks.Source`）直接绑定到这个集合，**每
 object HMITrendViewer1: THMITrendViewer
   TimeRange = 1000
   MaxPoints = 10
+  AutoAxis = False
+  AxisMin = 0
+  AxisMax = 100
   Curves = <
     item
       Tag = PLCTagNumber1
@@ -88,6 +116,8 @@ end
   线型/线宽、显示数据点、点形状/大小、点颜色（自定义或「跟随曲线」）、
   使用右轴、显示该曲线；
 - 「把此曲线的样式应用到全部曲线」一次把样式套到所有曲线；
+- 窗口底部新增「④ Y 轴数值范围」：「自动缩放 Y 轴」复选框 + 最小值 /
+  最大值输入框，取消勾选即固定范围，改动即时生效；
 - 底部「保存配置 / 另存为… / 加载配置 / 打开…」操作 INI，改动即时生效。
 
 窗口里新建的曲线默认 `ShowPoints=True`、`PointSize=4`。
@@ -106,6 +136,7 @@ end
 | --- | --- |
 | `General/TimeRangeMs` | 刷新周期（毫秒整数）；旧键 `General/TimeRange` 按秒读入并自动 ×1000 迁移 |
 | `General/MaxPoints`、`Mode`、`Count` | 集合上限、模式、曲线条数 |
+| `General/AutoAxis`、`AxisMin`、`AxisMax` | Y 轴自动缩放开关与固定范围上下限 |
 | `CurveN/*` | 每条曲线的全部样式字段（含 `ShowPoints` / `PointStyle` / `PointSize` / `Visible`） |
 
 - 设计期设 `AutoLoadConfig=True` → 控件在 `Loaded` 时自动 `LoadConfig`，
