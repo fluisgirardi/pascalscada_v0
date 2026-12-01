@@ -11,6 +11,9 @@ tags. Everything is also available from code when you need finer control.
 > <https://github.com/fluisgirardi/pascalscada>. Some recently added drivers —
 > in particular the CODESYS V3 symbol driver — are still marked as
 > **test-stage**; see [Experimental drivers](#experimental-drivers) below.
+> The trend curve viewer (`THMITrendViewer`) and its configuration dialog are
+> also **test-stage**; see
+> [Trend curve viewer](#trend-curve-viewer-test-stage).
 
 ## Features
 
@@ -23,7 +26,8 @@ tags. Everything is also available from code when you need finer control.
   `TPLCString`, `TPLCStruct`, `TTagBit` and `TNumericExprTag` work the same way
   regardless of the underlying driver.
 - **HMI component library.** Numeric and string displays, gauges, buttons,
-  sliders, alarms, recipe controls and security/user management.
+  sliders, alarms, recipe controls, security/user management and trend curves
+  (`THMITrendViewer`, test stage).
 - **Utilities.** Linear scaling, tag queues, a protocol logger, network
   mutexes and an OPC UA server.
 - **Cross-platform.** The runtime units are written in Object Pascal for FPC
@@ -177,8 +181,10 @@ table, avoiding manual transcription of addresses:
 
 - Website and "How to use" pages: <https://www.pascalscada.com>. Markdown
   sources live in `docs/site/en/` and `docs/site/pb/`.
-- A detailed **Chinese user manual** (covering the drivers, the Tag Builders
-  and the CODESYS V3 protocol) is distributed separately from this repository.
+- A detailed **Chinese user manual** (covering the drivers, the Tag Builders,
+  the CODESYS V3 protocol and chapter 33 on the trend curve viewer) is
+  distributed separately from this repository.
+- Trend curve viewer (Chinese, in-repo): `docs/trend_viewer_cn.md`.
 - Ready-to-open Lazarus projects live in `examples/`, including
   `laz_modbus_tcp_example`, `laz_mqtt_console`, `laz_opcua_client`,
   `laz_s7commplus_structitems_gui`, `laz_linear_scalling` and many more.
@@ -197,6 +203,31 @@ for BOOL, INT, REAL and LREAL, but:
 
 Keep the test-stage label in mind and do not use this driver in production
 until wider coverage is confirmed.
+
+## Trend curve viewer (test stage)
+
+`THMITrendViewer` and `THMITagArchive` add live trends and SQLite-backed
+history playback. This snapshot is **experimental / test stage**
+(git tag `trendviewer-test-stage`) — do not use it in production yet.
+
+- The chart is driven by a per-curve point collection: each sample appends
+  `(Now, Value)`, and the X-axis marks are bound to that same collection, so
+  every time label corresponds to a real sample instead of an evenly spaced
+  tick.
+- `SampleInterval` (ms) is the acquisition period, `TimeRange` (ms) is the
+  chart refresh period, and `MaxPoints` caps each collection with FIFO
+  overwrite. These three are independent.
+- Curves can be configured with **no code**: at design time through the
+  published `Curves` collection, or at runtime through the "组态"
+  configuration dialog (multi-select/batch add, custom colors, point styles,
+  apply-to-all, save/load INI). `AutoLoadConfig` restores the saved INI at
+  startup.
+- Documentation: `docs/trend_viewer_cn.md` and chapter 33 of the Chinese
+  user manual (PDF).
+
+Known limits: no long-run / many-curve stress test; history mode needs
+`sqlite3.dll`; INI writes can fail on restricted directories (the dialog
+reports the error). See the test-stage notes in chapter 33.
 
 ## License
 

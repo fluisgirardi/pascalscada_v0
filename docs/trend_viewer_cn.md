@@ -1,0 +1,152 @@
+# THMITrendViewer 趋势曲线控件说明书（中文）
+
+> **TEST STAGE / 测试阶段（2026-12-01）**
+> 本文档描述的趋势曲线控件与运行时组态窗口为实验性快照，仅用于功能测试，
+> **请勿用于生产环境**。对应 git 标签：`trendviewer-test-stage`。
+> 完整排版版见《PascalSCADA 中文使用手册》第 33 章（PDF，188 页版）。
+
+## 1. 组件概览
+
+| 组件 | 类型 | 作用 |
+| --- | --- | --- |
+| `THMITagArchive` | 非可视 | 按周期采样 tag 写入 SQLite 归档库，供历史模式按时间段查询 |
+| `THMITrendViewer` | 可视 | 内嵌 TAChart 的趋势查看器：曲线集合、在线/历史、组态、保存与导出 |
+
+两个组件在 `pascalscada_hmi` 包，注册在控件面板 PascalSCADA 页。
+归档依赖 `sqlite3.dll`（放在 exe 同目录）。
+
+## 2. 核心机制：集合驱动
+
+每个采集周期把 `(当前时间, 数值)` 追加进该曲线自己的 `TListChartSource`；
+X 轴刻度源（`BottomAxis.Marks.Source`）直接绑定到这个集合，**每个时间标签
+精确对应一个真实采集点**，不再有"时间窗口 + 刻度数量 + 等距抽点"的参数。
+
+控件自带工具栏：`在线 / 历史 / 组态 / 导出 / 保存 / 重载`，底部状态栏显示
+曲线条数、采集周期、刷新周期和 `当前点数/MaxPoints`。
+
+## 3. 三个周期（最容易混淆）
+
+| 属性 | 类型 / 默认 | 含义 |
+| --- | --- | --- |
+| `SampleInterval` | `LongWord` / 1000 | 采集周期，毫秒：每隔这么久读一次 tag 并追加一个点 |
+| `TimeRange` | `Integer` / 5000 | **图表刷新周期，毫秒**：每隔这么久重绘一次、更新 X 轴范围并读取集合 |
+| `MaxPoints` | `Integer` / 3000 | 每条曲线集合最多保留的点数，超出后从头部丢弃最旧的点（循环覆盖） |
+
+- `TimeRange` 早期版本曾是"显示时间窗口（秒）"，**现已改为刷新周期（毫秒）**。
+  例：`SampleInterval=200`、`TimeRange=1000` → 每采 5 个点刷新一次；
+  `TimeRange=0` → 每个点都刷新。
+- 刷新判断按"采集点数计数"（`Round(TimeRange / SampleInterval)`，小于 1 取 1），
+  不比较绝对时刻，避免定时器抖动漏刷造成图表左侧空档。
+- X 轴范围取集合实际首尾；裁剪统一在刷新时刻做，保证曲线铺满绘图区。
+- 标签文字由 `TimeFormat`（默认 `hh:nn:ss`）生成，相邻重叠标签自动隐藏。
+
+## 4. 曲线属性（THMITrendCurve）
+
+| 属性 | 默认 | 说明 |
+| --- | --- | --- |
+| `Tag` / `TagName` | 空 | 绑定的 `TPLCNumber` 组件 / 归档标签名 |
+| `Caption` | 空 | 图例名称 |
+| `Color` | `clBlue` | 曲线颜色 |
+| `LineStyle` / `LineWidth` | `psSolid` / 2 | 线型与线宽 |
+| `ShowPoints` | `False` | 是否画出数据点标记 |
+| `PointStyle` | `psCircle` | 圆点/方块/菱形/三角/十字/斜十字/星形/竖条 |
+| `PointSize` | 5 | 点半径，1~50 |
+| `PointColor` | `clDefault` | 点颜色；`clDefault` = 跟随曲线色 |
+| `UseRightAxis` | `False` | 使用右侧数值轴 |
+| `Visible` | `True` | 只控制显示，不影响继续采集 |
+
+## 5. 三种配置方式
+
+### 5.1 设计期零代码（推荐）
+
+`Curves` 已发布到对象检查器：选中控件 → `Curves` 右侧 `...` → 集合编辑器里
+添加曲线、设置 `Tag` / `Caption` / `Color` / `ShowPoints` / `PointSize` 等。
+配置随窗体保存进 `.lfm`，`FormCreate` 不需要写一行 `AddTag`。
+
+```pascal
+object HMITrendViewer1: THMITrendViewer
+  TimeRange = 1000
+  MaxPoints = 10
+  Curves = <
+    item
+      Tag = PLCTagNumber1
+      Caption = '流量'
+      ShowPoints = True
+      PointSize = 2
+    end>
+end
+```
+
+### 5.2 运行时「组态」窗口
+
+工具栏「组态」打开配置窗口，曲线多时比逐条写代码方便：
+
+- 左栏自动列出窗体上所有 `TPLCNumber`，可 Ctrl/Shift 多选，
+  「添加选中 >>」「全部添加 >>」批量建曲线，重复标签自动跳过；
+- 中栏是已添加曲线列表，可删除 / 清空，点选后右栏显示该曲线属性；
+- 右栏：名称、16 色下拉 + **「自定义颜色…」系统颜色对话框（任意颜色）**、
+  线型/线宽、显示数据点、点形状/大小、点颜色（自定义或「跟随曲线」）、
+  使用右轴、显示该曲线；
+- 「把此曲线的样式应用到全部曲线」一次把样式套到所有曲线；
+- 底部「保存配置 / 另存为… / 加载配置 / 打开…」操作 INI，改动即时生效。
+
+窗口里新建的曲线默认 `ShowPoints=True`、`PointSize=4`。
+
+### 5.3 代码方式（可选）
+
+`AddTag(标签, 标题)`、`AddTagByName(标签名, 标题)`、`RemoveTag(索引)`、
+`RemoveAllTags`、`SetCurveColor`、`SetCurveVisible`，或直接改曲线属性。
+
+## 6. 配置持久化与自动加载
+
+`SaveConfig` / `LoadConfig` 把曲线组合、模式、周期写入 INI，默认
+`exe 同名 .trend.ini`，可由 `ConfigFile` 或方法参数指定。
+
+| INI 键 | 说明 |
+| --- | --- |
+| `General/TimeRangeMs` | 刷新周期（毫秒整数）；旧键 `General/TimeRange` 按秒读入并自动 ×1000 迁移 |
+| `General/MaxPoints`、`Mode`、`Count` | 集合上限、模式、曲线条数 |
+| `CurveN/*` | 每条曲线的全部样式字段（含 `ShowPoints` / `PointStyle` / `PointSize` / `Visible`） |
+
+- 设计期设 `AutoLoadConfig=True` → 控件在 `Loaded` 时自动 `LoadConfig`，
+  配合组态窗口「保存配置」即可**启动时零代码恢复画面**。
+  INI 不存在时保留 `.lfm` 里的曲线；INI 存在时覆盖 `.lfm` 集合。
+- `LoadConfig` 会按 `TagName` 在窗体上重新找到 `TPLCNumber` 组件并绑定回曲线，
+  重载后曲线继续采集。
+- 工具栏「保存」= `SaveConfig`，「重载」= `LoadConfig`。
+- INI 写在受限目录可能不完整，配置窗口会在信息栏提示，可「另存为…」换目录。
+
+## 7. 历史归档与导出
+
+`THMITagArchive` 属性：`DatabasePath`、`Active`、`Enabled`、
+`SampleInterval`（毫秒）、`Items`（`Tag` / `TagName` / `Enabled`）。
+方法：`QueryRaw`、`TagNames`、`DeleteBefore`，`LastError` 保存数据库错误。
+
+历史查询：`Mode := tmHistory`（或 `ZoomTo`）→ 设置 `HistoryStart` /
+`HistoryEnd` → `RefreshData`。`ExportCSV` 导出逗号分隔文本。
+
+## 8. 源码位置
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/hmi/hmitagarchive.pas` | SQLite 建表、周期采样、按时间范围查询 |
+| `src/hmi/hmitrendviewer.pas` | 曲线集合、采集/刷新、X 轴绑定、配置与导出 |
+| `src/hmi/hmitrendconfigdlg.pas` | 运行时曲线组态窗口 |
+| `src/hmi/hmiregister.pas` | 组件注册 |
+| `pascalscada_hmi.lpk` | 单元清单与 SQLDBLaz / sqlite3laz 依赖 |
+
+## 9. 验证情况与已知限制
+
+验证：`pascalscada_hmi` 包增量编译通过、IDE 重建成功；设计期 `.lfm` 集合版工程
+在 `FormCreate` 无代码的情况下正确显示图例与曲线；组态窗口实测可批量添加
+（重复跳过）、自定义颜色、批量套用样式、保存/加载 INI；连拍运行截图确认
+时间标签每秒对应一个采集点，曲线铺满绘图区且无左侧空档。
+
+测试阶段已知限制：
+
+1. 长时间运行 / 多曲线大 `MaxPoints` 未做压力验证；
+2. 在线数据来自当前 tag 值，未接真实 PLC 的历史回放需单独用归档库验证；
+3. 归档模式依赖 `sqlite3.dll`；
+4. INI 写入受目标目录权限影响。
+
+对应 git 标签 `trendviewer-test-stage`。验证完成前请勿用于生产。
