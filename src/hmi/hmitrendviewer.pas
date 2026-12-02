@@ -967,35 +967,66 @@ end;
 
 procedure THMITrendViewer.UpdateHistory;
 var
-  i: Integer;
+  i, j: Integer;
   c: THMITrendCurve;
   times, values: TDoubleArray;
-  j: Integer;
+  minT, maxT: Double;
+  hasData: Boolean;
 begin
   if not Assigned(FArchive) then
   begin
     FStatusLabel.Caption := '历史模式：未连接归档组件';
     Exit;
   end;
+  hasData := False;
+  minT := 0;
+  maxT := 0;
   for i := 0 to FCurves.Count - 1 do
   begin
     c := FCurves.Items[i];
     c.ClearPoints;
     if FArchive.QueryRaw(c.TagName, FHistoryStart, FHistoryEnd, times, values) then
       for j := 0 to High(times) do
+      begin
         c.AddPoint(times[j], values[j]);
+        if (not hasData) or (times[j] < minT) then minT := times[j];
+        if (not hasData) or (times[j] > maxT) then maxT := times[j];
+        hasData := True;
+      end;
   end;
 
+  // 历史曲线的 X 轴按"实际查到的记录"缩放，而不是强用查询区间：
+  // 否则查 1 小时却只有十几秒数据时，所有点会挤在中间一个像素上，
+  // 看起来像是没有历史数据。只有一条记录时左右各留 30 秒，便于观察。
   FChart.BottomAxis.Range.UseMin := True;
   FChart.BottomAxis.Range.UseMax := True;
-  FChart.BottomAxis.Range.Min := FHistoryStart;
-  FChart.BottomAxis.Range.Max := FHistoryEnd;
+  if hasData then
+  begin
+    if maxT - minT < 1 / 86400 then
+    begin
+      minT := minT - 30 / 86400;
+      maxT := maxT + 30 / 86400;
+    end;
+    FChart.BottomAxis.Range.Min := minT;
+    FChart.BottomAxis.Range.Max := maxT;
+  end
+  else
+  begin
+    FChart.BottomAxis.Range.Min := FHistoryStart;
+    FChart.BottomAxis.Range.Max := FHistoryEnd;
+  end;
   ApplyAxis;
   BindTimeMarkSource;
   FChart.Invalidate;
-  FStatusLabel.Caption := Format('历史 · %s ~ %s · %d 条曲线',
-    [FormatDateTime('yyyy-mm-dd hh:nn:ss', FHistoryStart),
-     FormatDateTime('hh:nn:ss', FHistoryEnd), FCurves.Count]);
+  if hasData then
+    FStatusLabel.Caption := Format('历史 · %s ~ %s · %d 条曲线 · 数据 %s ~ %s',
+      [FormatDateTime('yyyy-mm-dd hh:nn:ss', FHistoryStart),
+       FormatDateTime('hh:nn:ss', FHistoryEnd), FCurves.Count,
+       FormatDateTime('hh:nn:ss', minT), FormatDateTime('hh:nn:ss', maxT)])
+  else
+    FStatusLabel.Caption := Format('历史 · %s ~ %s · %d 条曲线 · 无记录（检查归档 Active / TagName / 时间范围）',
+      [FormatDateTime('yyyy-mm-dd hh:nn:ss', FHistoryStart),
+       FormatDateTime('hh:nn:ss', FHistoryEnd), FCurves.Count]);
 end;
 
 procedure THMITrendViewer.RefreshData;

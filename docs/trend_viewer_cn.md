@@ -153,8 +153,26 @@ end
 `SampleInterval`（毫秒）、`Items`（`Tag` / `TagName` / `Enabled`）。
 方法：`QueryRaw`、`TagNames`、`DeleteBefore`，`LastError` 保存数据库错误。
 
-历史查询：`Mode := tmHistory`（或 `ZoomTo`）→ 设置 `HistoryStart` /
-`HistoryEnd` → `RefreshData`。`ExportCSV` 导出逗号分隔文本。
+### 7.1 历史数据的完整操作步骤
+
+1. **设计期放一个 `THMITagArchive`**，在 `Items` 里加入要归档的 tag。
+   关键是 `TagName` 必须和趋势曲线 `Curves[i].TagName` **完全一致**（区分大小写不匹配），
+   否则数据写进库了但查询不到。
+2. 设 `DatabasePath`（不填则默认 exe 同目录 `.archive.db3`）、`SampleInterval`
+   （归档采样周期，毫秒），并把 **`Active` 设为 True**（默认 False，不勾就完全不采样）。
+   把 `sqlite3.dll` 放到 exe 同目录。
+3. 把趋势控件的 **`Archive` 属性指向这个归档组件**；`Curves` 里的 `TagName`
+   与归档项一一对应。
+4. 运行后归档会持续往 SQLite 写 `(tagname, ts, value)`。点工具栏「组态」→
+   右下角「⑤ 历史查询」→ 选「最近5分钟 / 最近1小时」或手填 `yyyy-mm-dd hh:nn:ss`
+   起止时间 → 点「查询 >>」，控件自动切到历史模式并读取归档库。
+   也可以写代码：`HMITrendViewer1.ZoomTo(StartTime, EndTime);`。
+5. 点工具栏「在线」回到实时模式。
+
+> 历史曲线的 X 轴会**自动缩放到实际查到的记录时间段**，不会用整个查询区间，
+> 否则查 1 小时却只有十几秒数据时，所有点会挤在中间一个像素上看不见。
+> 状态栏显示查询区间、曲线条数与实际数据时间段；查不到记录时会提示检查
+> `Active` / `TagName` / 时间范围。`ExportCSV` 导出当前曲线数据为逗号分隔文本。
 
 ## 8. 源码位置
 

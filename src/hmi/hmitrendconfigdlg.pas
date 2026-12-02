@@ -62,6 +62,9 @@ type
     edAxisMin: TEdit;
     edAxisMax: TEdit;
     lblAxisNote: TLabel;
+    grpHistory: TGroupBox;
+    edHistStart: TEdit;
+    edHistEnd: TEdit;
     lblHint: TLabel;
     lblInfo: TLabel;
     btnAdd: TButton;
@@ -100,6 +103,8 @@ type
     procedure AxisMinChange(Sender: TObject);
     procedure AxisMaxChange(Sender: TObject);
     procedure ShowAxisProps;
+    procedure BtnHistoryRecentClick(Sender: TObject);
+    procedure BtnHistoryQueryClick(Sender: TObject);
     procedure BtnApplyAllClick(Sender: TObject);
     procedure BtnSaveClick(Sender: TObject);
     procedure BtnSaveAsClick(Sender: TObject);
@@ -139,7 +144,7 @@ begin
   inherited CreateNew(AOwner);
   Caption := '趋势曲线组态 — 添加曲线 / 设置颜色与样式 / 保存配置';
   Width := 900;
-  Height := 660;
+  Height := 670;
   Position := poScreenCenter;
   BorderStyle := bsSizeable;
   // 界面由 ShowTrendConfigDialog 显式调用 BuildUI 创建：OnCreate 的触发
@@ -169,6 +174,7 @@ procedure TfrmTrendConfig.BuildUI;
 
 var
   i: Integer;
+  b: TButton;
 begin
   NewLabel(Self, 16, 12, 270, '① 窗体上可用的数值标签（可按 Ctrl/Shift 多选）');
   NewLabel(Self, 320, 12, 250, '② 已添加的曲线（点选后改右侧属性）');
@@ -321,15 +327,32 @@ begin
   lblAxisNote.WordWrap := True;
   lblAxisNote.Caption := '不勾选则固定到该范围；最大值须大于最小值，否则自动恢复自适应。左右 Y 轴同时生效，设置随 INI 保存。';
 
-  btnSave := NewButton(Self, 16, 556, 130, 30, '保存配置', @BtnSaveClick);
-  btnSaveAs := NewButton(Self, 156, 556, 120, 30, '另存为…', @BtnSaveAsClick);
-  btnLoad := NewButton(Self, 286, 556, 130, 30, '加载配置', @BtnLoadClick);
-  btnOpen := NewButton(Self, 426, 556, 110, 30, '打开…', @BtnOpenClick);
-  btnClose := NewButton(Self, 760, 556, 120, 30, '关闭', @BtnCloseClick);
+  grpHistory := TGroupBox.Create(Self);
+  grpHistory.Parent := Self;
+  grpHistory.SetBounds(590, 456, 290, 104);
+  grpHistory.Caption := '⑤ 历史查询（归档时间范围）';
+
+  NewLabel(grpHistory, 12, 12, 120, '开始时间');
+  NewLabel(grpHistory, 152, 12, 120, '结束时间');
+  edHistStart := TEdit.Create(Self);
+  edHistStart.Parent := grpHistory;
+  edHistStart.SetBounds(12, 30, 128, 22);
+  edHistEnd := TEdit.Create(Self);
+  edHistEnd.Parent := grpHistory;
+  edHistEnd.SetBounds(152, 30, 126, 22);
+  b := NewButton(grpHistory, 12, 56, 86, 22, '最近5分钟', @BtnHistoryRecentClick); b.Tag := 5;
+  b := NewButton(grpHistory, 102, 56, 86, 22, '最近1小时', @BtnHistoryRecentClick); b.Tag := 60;
+  NewButton(grpHistory, 192, 56, 86, 22, '查询 >>', @BtnHistoryQueryClick);
+
+  btnSave := NewButton(Self, 16, 570, 130, 30, '保存配置', @BtnSaveClick);
+  btnSaveAs := NewButton(Self, 156, 570, 120, 30, '另存为…', @BtnSaveAsClick);
+  btnLoad := NewButton(Self, 286, 570, 130, 30, '加载配置', @BtnLoadClick);
+  btnOpen := NewButton(Self, 426, 570, 110, 30, '打开…', @BtnOpenClick);
+  btnClose := NewButton(Self, 760, 570, 120, 30, '关闭', @BtnCloseClick);
 
   lblInfo := TLabel.Create(Self);
   lblInfo.Parent := Self;
-  lblInfo.SetBounds(16, 596, 864, 24);
+  lblInfo.SetBounds(16, 610, 864, 24);
   lblInfo.Caption := '';
 end;
 
@@ -343,7 +366,9 @@ begin
     ShowCurveProps;
   end;
   ShowAxisProps;
-  SetInfo('默认配置文件：' + DefaultConfigFile);
+  edHistStart.Text := FormatDateTime('yyyy-mm-dd hh:nn:ss', Now - 1 / 24);
+  edHistEnd.Text := FormatDateTime('yyyy-mm-dd hh:nn:ss', Now);
+  SetInfo('默认配置文件：' + DefaultConfigFile + '；历史查询需先在归档组件里启用 Active。');
 end;
 
 function TfrmTrendConfig.DefaultConfigFile: string;
@@ -753,6 +778,32 @@ begin
   FViewer.Invalidate;
   if FViewer.AxisMax <= FViewer.AxisMin then
     SetInfo('最大值必须大于最小值：当前已退回自动缩放 Y 轴。');
+end;
+
+procedure TfrmTrendConfig.BtnHistoryRecentClick(Sender: TObject);
+var
+  minutes: Integer;
+begin
+  minutes := TButton(Sender).Tag;
+  edHistStart.Text := FormatDateTime('yyyy-mm-dd hh:nn:ss', Now - minutes / 1440);
+  edHistEnd.Text := FormatDateTime('yyyy-mm-dd hh:nn:ss', Now);
+end;
+
+procedure TfrmTrendConfig.BtnHistoryQueryClick(Sender: TObject);
+var
+  t0, t1: TDateTime;
+begin
+  if FViewer = nil then Exit;
+  t0 := StrToDateTimeDef(edHistStart.Text, Now - 1 / 24);
+  t1 := StrToDateTimeDef(edHistEnd.Text, Now);
+  if t1 <= t0 then
+  begin
+    SetInfo('历史查询失败：结束时间必须大于开始时间。');
+    Exit;
+  end;
+  FViewer.ZoomTo(t0, t1);
+  SetInfo(Format('已查询历史：%s ~ %s（X 轴自动缩放到实际记录时间段）',
+    [FormatDateTime('mm-dd hh:nn:ss', t0), FormatDateTime('mm-dd hh:nn:ss', t1)]));
 end;
 
 procedure TfrmTrendConfig.BtnApplyAllClick(Sender: TObject);
