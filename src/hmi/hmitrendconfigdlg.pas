@@ -88,6 +88,7 @@ type
     procedure BtnAddAllClick(Sender: TObject);
     procedure BtnRemoveClick(Sender: TObject);
     procedure BtnRemoveAllClick(Sender: TObject);
+    procedure AvailableClick(Sender: TObject);
     procedure CurvesClick(Sender: TObject);
     procedure CaptionChange(Sender: TObject);
     procedure ColorChange(Sender: TObject);
@@ -188,6 +189,7 @@ begin
   lstAvailable.Parent := Self;
   lstAvailable.SetBounds(16, 36, 270, 330);
   lstAvailable.MultiSelect := True;
+  lstAvailable.OnClick := @AvailableClick;
 
   lstCurves := TListBox.Create(Self);
   lstCurves.Parent := Self;
@@ -581,6 +583,31 @@ begin
   FViewer.RemoveAllTags;
   RefreshCurves;
   SetInfo('已清空所有曲线。');
+end;
+
+procedure TfrmTrendConfig.AvailableClick(Sender: TObject);
+var
+  i, idx: Integer;
+  tagName: string;
+begin
+  if (FViewer = nil) or (lstAvailable.ItemIndex < 0) then Exit;
+  tagName := lstAvailable.Items[lstAvailable.ItemIndex];
+  idx := -1;
+  for i := 0 to FViewer.Curves.Count - 1 do
+    if SameText(FViewer.Curves.Items[i].TagName, tagName) then
+    begin
+      idx := i;
+      Break;
+    end;
+  if idx < 0 then
+  begin
+    SetInfo('标签 ' + tagName + ' 还没有曲线，点「添加选中 >>」加入。');
+    Exit;
+  end;
+  if lstCurves.ItemIndex <> idx then
+    lstCurves.ItemIndex := idx;
+  ShowCurveProps;
+  SetInfo('已联动选中：' + FViewer.Curves.Items[idx].DisplayName);
 end;
 
 procedure TfrmTrendConfig.CurvesClick(Sender: TObject);
