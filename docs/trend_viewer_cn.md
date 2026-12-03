@@ -13,7 +13,9 @@
 | `THMITrendViewer` | 可视 | 内嵌 TAChart 的趋势查看器：曲线集合、在线/历史、组态、保存与导出 |
 
 两个组件在 `pascalscada_hmi` 包，注册在控件面板 PascalSCADA 页。
-归档依赖 `sqlite3.dll`（放在 exe 同目录）。
+归档依赖 `sqlite3.dll`，**只需放在你自己程序的 exe 同目录**（运行期由 SQLDB
+的 `sqlite3conn` 动态加载）。`pascalscada_hmi.lpk` 不依赖 `sqlite3laz` 包，
+因此 Lazarus IDE 本身不需要 `sqlite3.dll`，重装 IDE 也不会因此启动失败。
 
 ## 2. 核心机制：集合驱动
 
@@ -23,6 +25,14 @@ X 轴刻度源（`BottomAxis.Marks.Source`）直接绑定到这个集合，**每
 
 控件自带工具栏：`在线 / 历史 / 组态 / 导出 / 保存 / 重载`，底部状态栏显示
 曲线条数、采集周期、刷新周期和 `当前点数/MaxPoints`。
+
+工具栏**同一行右侧平铺历史查询区**：`开始时间` / `结束时间` 是带下拉日历的
+日期时间选择器（点右侧箭头选年月日，时间精确到秒，不用手工输入），
+外加 `最近5分钟` / `最近1小时` 快捷按钮和 `查询 >>`。不用打开组态窗口即可查询；
+日期时间选择器来自 Lazarus 自带的 DateTimeCtrls 包（`pascalscada_hmi.lpk`
+已声明依赖），组态窗口里的输入框仍可手填；
+组态窗口里的「⑤ 历史查询」是同一功能。设计期可用 `ShowHistoryBar=False`
+隐藏这一区（只影响查询控件，工具栏按钮保留），默认 `True`。
 
 ## 3. 三个周期（最容易混淆）
 
@@ -79,6 +89,24 @@ Y 轴是控件级属性（对所有曲线生效，左轴与右轴同时应用）
   解决办法：设一个明确的 `AxisMin/AxisMax`（如 0~100），或让数据有变化。
 - 这三项会随「保存配置」写入 INI（`General/AutoAxis`、`AxisMin`、
   `AxisMax`），加载配置与启动时自动恢复。
+
+### 4.2 Y 轴刻度分辨率（AxisStep / AxisDecimals）
+
+控制 Y 轴每格代表的数值与标签显示精度，对所有左/右数值轴同时生效，
+同样可在对象检查器、组态窗口和 INI 里设置：
+
+| 属性 | 类型 / 默认 | 说明 |
+| --- | --- | --- |
+| `AxisStep` | `Double` / 0 | 刻度间隔（每格数值）：如 `10`、`0.5`、`0.1`；`0`=交给 TAChart 自动取整齐步长 |
+| `AxisDecimals` | `Integer` / -1 | 刻度标签小数位数：如 `2` → `12.34`；`-1`=自动 |
+
+- `AxisStep=0`（默认）时完全保持 TAChart 原来的自动刻度，与旧版本一致。
+- 设 `AxisStep=25` 时，Y 轴刻度按 `0 / 25 / 50 / 75 / 100` 这样固定间隔排列
+  （从坐标轴下限附近对齐到步长的整数倍）；范围变化时刻度自动重建。
+- `AxisDecimals` 只影响刻度标签文字，不影响采集与归档的数值精度。
+- 组态窗口「④ Y 轴数值范围与刻度分辨率」里有「刻度间隔」和「小数位数」
+  两个输入框，改动立即生效；随「保存配置」写入 INI 的
+  `General/AxisStep`、`General/AxisDecimals`，加载时自动恢复。
 
 ## 5. 三种配置方式
 
@@ -163,10 +191,10 @@ end
    把 `sqlite3.dll` 放到 exe 同目录。
 3. 把趋势控件的 **`Archive` 属性指向这个归档组件**；`Curves` 里的 `TagName`
    与归档项一一对应。
-4. 运行后归档会持续往 SQLite 写 `(tagname, ts, value)`。点工具栏「组态」→
-   右下角「⑤ 历史查询」→ 选「最近5分钟 / 最近1小时」或手填 `yyyy-mm-dd hh:nn:ss`
-   起止时间 → 点「查询 >>」，控件自动切到历史模式并读取归档库。
-   也可以写代码：`HMITrendViewer1.ZoomTo(StartTime, EndTime);`。
+4. 运行后归档会持续往 SQLite 写 `(tagname, ts, value)`。直接在**工具栏右侧的历史查询区**
+   点「最近5分钟 / 最近1小时」，或用日期时间下拉框选起止时间 → 点「查询 >>」，
+   控件自动切到历史模式并读取归档库。组态窗口右下角「⑤ 历史查询」提供同样的操作。
+   也可以写代码：`HMITrendViewer1.ZoomTo(StartTime, EndTime);`（会同步工具栏上的查询框）。
 5. 点工具栏「在线」回到实时模式。
 
 > 历史曲线的 X 轴会**自动缩放到实际查到的记录时间段**，不会用整个查询区间，
@@ -182,7 +210,7 @@ end
 | `src/hmi/hmitrendviewer.pas` | 曲线集合、采集/刷新、X 轴绑定、配置与导出 |
 | `src/hmi/hmitrendconfigdlg.pas` | 运行时曲线组态窗口 |
 | `src/hmi/hmiregister.pas` | 组件注册 |
-| `pascalscada_hmi.lpk` | 单元清单与 SQLDBLaz / sqlite3laz 依赖 |
+| `pascalscada_hmi.lpk` | 单元清单与 SQLDBLaz / DateTimeCtrls 依赖（不含 sqlite3laz） |
 
 ## 9. 验证情况与已知限制
 
@@ -195,7 +223,7 @@ end
 
 1. 长时间运行 / 多曲线大 `MaxPoints` 未做压力验证；
 2. 在线数据来自当前 tag 值，未接真实 PLC 的历史回放需单独用归档库验证；
-3. 归档模式依赖 `sqlite3.dll`；
+3. 归档模式依赖 `sqlite3.dll`（仅程序 exe 目录需要，IDE 不需要）；
 4. INI 写入受目标目录权限影响。
 
 对应 git 标签 `trendviewer-test-stage`。验证完成前请勿用于生产。

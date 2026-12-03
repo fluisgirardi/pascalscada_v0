@@ -61,6 +61,8 @@ type
     chkAutoAxis: TCheckBox;
     edAxisMin: TEdit;
     edAxisMax: TEdit;
+    edAxisStep: TEdit;
+    edAxisDecimals: TEdit;
     lblAxisNote: TLabel;
     grpHistory: TGroupBox;
     edHistStart: TEdit;
@@ -102,6 +104,8 @@ type
     procedure AutoAxisChange(Sender: TObject);
     procedure AxisMinChange(Sender: TObject);
     procedure AxisMaxChange(Sender: TObject);
+    procedure AxisStepChange(Sender: TObject);
+    procedure AxisDecimalsChange(Sender: TObject);
     procedure ShowAxisProps;
     procedure BtnHistoryRecentClick(Sender: TObject);
     procedure BtnHistoryQueryClick(Sender: TObject);
@@ -299,8 +303,8 @@ begin
 
   grpAxis := TGroupBox.Create(Self);
   grpAxis.Parent := Self;
-  grpAxis.SetBounds(16, 412, 554, 130);
-  grpAxis.Caption := '④ Y 轴数值范围（对所有曲线生效）';
+  grpAxis.SetBounds(16, 412, 554, 168);
+  grpAxis.Caption := '④ Y 轴数值范围与刻度分辨率（对所有曲线生效）';
 
   chkAutoAxis := TCheckBox.Create(Self);
   chkAutoAxis.Parent := grpAxis;
@@ -308,24 +312,39 @@ begin
   chkAutoAxis.Caption := '自动缩放 Y 轴（跟随数据，默认）';
   chkAutoAxis.OnClick := @AutoAxisChange;
 
-  NewLabel(grpAxis, 12, 50, 120, '最小值');
+  NewLabel(grpAxis, 12, 48, 120, '最小值');
   edAxisMin := TEdit.Create(Self);
   edAxisMin.Parent := grpAxis;
-  edAxisMin.SetBounds(12, 70, 120, 24);
+  edAxisMin.SetBounds(12, 66, 120, 24);
   edAxisMin.OnChange := @AxisMinChange;
 
-  NewLabel(grpAxis, 152, 50, 120, '最大值');
+  NewLabel(grpAxis, 152, 48, 120, '最大值');
   edAxisMax := TEdit.Create(Self);
   edAxisMax.Parent := grpAxis;
-  edAxisMax.SetBounds(152, 70, 120, 24);
+  edAxisMax.SetBounds(152, 66, 120, 24);
   edAxisMax.OnChange := @AxisMaxChange;
+
+  NewLabel(grpAxis, 12, 98, 120, '刻度间隔（0=自动）');
+  edAxisStep := TEdit.Create(Self);
+  edAxisStep.Parent := grpAxis;
+  edAxisStep.SetBounds(12, 116, 120, 24);
+  edAxisStep.OnChange := @AxisStepChange;
+
+  NewLabel(grpAxis, 152, 98, 120, '小数位数（-1=自动）');
+  edAxisDecimals := TEdit.Create(Self);
+  edAxisDecimals.Parent := grpAxis;
+  edAxisDecimals.SetBounds(152, 116, 120, 24);
+  edAxisDecimals.OnChange := @AxisDecimalsChange;
 
   lblAxisNote := TLabel.Create(Self);
   lblAxisNote.Parent := grpAxis;
-  lblAxisNote.SetBounds(290, 48, 250, 62);
+  lblAxisNote.SetBounds(290, 46, 250, 110);
   lblAxisNote.AutoSize := False;
   lblAxisNote.WordWrap := True;
-  lblAxisNote.Caption := '不勾选则固定到该范围；最大值须大于最小值，否则自动恢复自适应。左右 Y 轴同时生效，设置随 INI 保存。';
+  lblAxisNote.Caption := '范围：不勾选则自动缩放；最大值须大于最小值。' + sLineBreak +
+    '刻度间隔：每格代表的数值，如 10、0.5、0.1；0=自动。' + sLineBreak +
+    '小数位：刻度标签保留位数，如 2→12.34；-1=自动。' + sLineBreak +
+    '左右 Y 轴同时生效，随 INI 保存。';
 
   grpHistory := TGroupBox.Create(Self);
   grpHistory.Parent := Self;
@@ -742,6 +761,8 @@ begin
     chkAutoAxis.Checked := FViewer.AutoAxis;
     edAxisMin.Text := FormatFloat('0.##', FViewer.AxisMin);
     edAxisMax.Text := FormatFloat('0.##', FViewer.AxisMax);
+    edAxisStep.Text := FormatFloat('0.####', FViewer.AxisStep);
+    edAxisDecimals.Text := IntToStr(FViewer.AxisDecimals);
     edAxisMin.Enabled := not FViewer.AutoAxis;
     edAxisMax.Enabled := not FViewer.AutoAxis;
   finally
@@ -778,6 +799,28 @@ begin
   FViewer.Invalidate;
   if FViewer.AxisMax <= FViewer.AxisMin then
     SetInfo('最大值必须大于最小值：当前已退回自动缩放 Y 轴。');
+end;
+
+procedure TfrmTrendConfig.AxisStepChange(Sender: TObject);
+begin
+  if FLoading or (FViewer = nil) then Exit;
+  FViewer.AxisStep := StrToFloatDef(edAxisStep.Text, FViewer.AxisStep);
+  FViewer.Invalidate;
+  if FViewer.AxisStep > 0 then
+    SetInfo('Y 轴刻度间隔 = ' + FormatFloat('0.####', FViewer.AxisStep) + '（0=自动）。')
+  else
+    SetInfo('Y 轴刻度间隔已恢复自动。');
+end;
+
+procedure TfrmTrendConfig.AxisDecimalsChange(Sender: TObject);
+begin
+  if FLoading or (FViewer = nil) then Exit;
+  FViewer.AxisDecimals := StrToIntDef(edAxisDecimals.Text, FViewer.AxisDecimals);
+  FViewer.Invalidate;
+  if FViewer.AxisDecimals >= 0 then
+    SetInfo('Y 轴刻度标签保留 ' + IntToStr(FViewer.AxisDecimals) + ' 位小数（-1=自动）。')
+  else
+    SetInfo('Y 轴刻度小数位已恢复自动。');
 end;
 
 procedure TfrmTrendConfig.BtnHistoryRecentClick(Sender: TObject);

@@ -34,7 +34,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, ExtCtrls, ComCtrls, StdCtrls, Buttons,
-  Dialogs, Graphics, IniFiles, Math, DateUtils,
+  Dialogs, Graphics, IniFiles, Math, DateUtils, DateTimePicker,
   TAGraph, TASeries, TASources, TAChartUtils, TACustomSource, TATextElements,
   TAChartAxis, TAChartAxisUtils, TATypes, PLCNumber, hmitagarchive;
 
@@ -116,6 +116,13 @@ type
   private
     FChart: TChart;
     FToolbar: TToolBar;
+    // 工具栏同一行右侧平铺的历史查询区：开始/结束时间 + 快捷区间 + 查询。
+    // 放在主界面上，无需打开组态窗口即可查历史曲线。
+    FHistoryBar: TPanel;
+    FHistoryControls: TPanel;
+    FHistoryStartPicker: TDateTimePicker;
+    FHistoryEndPicker: TDateTimePicker;
+    FShowHistoryBar: Boolean;
     FCurves: THMITrendCurves;
     FArchive: THMITagArchive;
     FMode: THMITrendMode;
@@ -141,6 +148,9 @@ type
     FAxisMin: Double;
     FAxisMax: Double;
     FAutoAxis: Boolean;
+    FAxisStep: Double;        // Y 轴刻度间隔，0=交给 TAChart 自动
+    FAxisDecimals: Integer;   // Y 轴刻度标签小数位数，-1=自动
+    FYMarkSource: TListChartSource;  // 固定步长时刻度点的来源
     procedure SetArchive(AValue: THMITagArchive);
     procedure ApplyTimeAxis;
     procedure BindTimeMarkSource;
@@ -158,6 +168,9 @@ type
     procedure SetAxisMin(AValue: Double);
     procedure SetAxisMax(AValue: Double);
     procedure SetAutoAxis(AValue: Boolean);
+    procedure SetAxisStep(AValue: Double);
+    procedure SetAxisDecimals(AValue: Integer);
+    procedure ApplyYAxisResolution;
     procedure TimerElapsed(Sender: TObject);
     procedure BuildToolbar;
     procedure UpdateLive;
@@ -166,6 +179,10 @@ type
     procedure ApplyAxis;
     procedure ApplyCurveStyle(ACurve: THMITrendCurve);
     procedure ToolbarClick(Sender: TObject);
+    procedure BuildHistoryBar;
+    procedure HistoryRecentClick(Sender: TObject);
+    procedure HistoryQueryClick(Sender: TObject);
+    procedure SetShowHistoryBar(AValue: Boolean);
     procedure ChartMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
     procedure GetMarkText(Sender: TObject; var AText: String; AMark: Double);
     function CurveByTagName(const AName: string): THMITrendCurve;
@@ -204,6 +221,9 @@ type
     property HistoryEnd: TDateTime read FHistoryEnd write FHistoryEnd;
     property SampleInterval: LongWord read FSampleInterval write SetSampleInterval default 1000;
     property ShowToolbar: Boolean read FShowToolbar write SetShowToolbar default True;
+    // 是否在工具栏同一行显示历史查询区（开始/结束时间 + 最近5分钟/1小时 + 查询）。
+    property ShowHistoryBar: Boolean read FShowHistoryBar
+      write SetShowHistoryBar default True;
     property ShowLegend: Boolean read FShowLegend write SetShowLegend default True;
     property TimeFormat: string read FTimeFormat write SetTimeFormat;
     property ConfigFile: string read FConfigFile write FConfigFile;
@@ -218,6 +238,12 @@ type
     property AxisMin: Double read FAxisMin write SetAxisMin;
     property AxisMax: Double read FAxisMax write SetAxisMax;
     property AutoAxis: Boolean read FAutoAxis write SetAutoAxis default True;
+    // Y 轴刻度「分辨率」：
+    //  AxisStep    = 每格代表的数值（如 10、0.5、0.1）；0 表示交给 TAChart 自动取整齐步长。
+    //  AxisDecimals= 刻度标签保留几位小数（如 2 → 12.34）；-1 表示自动。
+    // 两者对所有左/右数值轴生效，运行时也可在「组态」窗口里改。
+    property AxisStep: Double read FAxisStep write SetAxisStep;
+    property AxisDecimals: Integer read FAxisDecimals write SetAxisDecimals default -1;
     property Align;
     property Anchors;
     property Color;
@@ -481,6 +507,8 @@ begin
   // 看起来就像"最大只能到 ±1"。
   FAxisMin := 0;
   FAxisMax := 100;
+  FAxisStep := 0;        // 0 = 自动刻度
+  FAxisDecimals := -1;   // -1 = TAChart 自动小数位
   // 历史查询区间与刷新周期无关，默认最近 1 小时。
   FHistoryStart := Now - 1 / 24;
   FHistoryEnd := Now;
@@ -499,12 +527,30 @@ begin
   FChart.BottomAxis.OnGetMarkText := @GetMarkText;
   FChart.BottomAxis.Title.Caption := '时间';
   FChart.LeftAxis.Title.Caption := '数值';
+  FYMarkSource := TListChartSource.Create(Self);
   FChart.OnMouseMove := @ChartMouseMove;
   ApplyTimeAxis;
 
+  FShowHistoryBar := True;
+  FHistoryBar := TPanel.Create(Self);
+  FHistoryBar.Parent := Self;
+  FHistoryBar.Align := alTop;
+  FHistoryBar.Height := 34;
+  FHistoryBar.BevelOuter := bvNone;
+  // 顶栏容器：左边是原有的在线/历史/组态/导出/保存/重载工具栏，
+  // 右边紧挨着平铺历史查询控件（见 BuildHistoryBar）。
+  FHistoryControls := TPanel.Create(Self);
+  FHistoryControls.Parent := FHistoryBar;
+  FHistoryControls.Align := alClient;
+  FHistoryControls.BevelOuter := bvNone;
+
   FToolbar := TToolBar.Create(Self);
-  FToolbar.Parent := Self;
-  FToolbar.Align := alTop;
+  FToolbar.Parent := FHistoryBar;
+  FToolbar.Align := alLeft;
+  // 6 个按钮各留固定宽度，文字之间才有空隙；宽度太小会被压得连在一起。
+  // TToolBar 统一用 ButtonWidth 控制按钮宽度，单个 TToolButton.Width 会被覆盖。
+  FToolbar.ButtonWidth := 48;
+  FToolbar.Width := 296;
   FToolbar.Height := 30;
   FToolbar.ShowCaptions := True;
   // 注意：TToolButton 是 TGraphicControl，点击时只触发按钮自己的 OnClick
@@ -523,6 +569,7 @@ begin
   FUpdateTimer.OnTimer := @TimerElapsed;
 
   BuildToolbar;
+  BuildHistoryBar;
 end;
 
 destructor THMITrendViewer.Destroy;
@@ -575,6 +622,96 @@ begin
   end;
 end;
 
+procedure THMITrendViewer.BuildHistoryBar;
+var
+  xHistory: Integer;
+
+  function AddLabel(const ACaption: string): TLabel;
+  begin
+    Result := TLabel.Create(FHistoryControls);
+    Result.Parent := FHistoryControls;
+    Result.Caption := ACaption;
+    Result.Left := xHistory;
+    Result.Top := 10;
+    Result.Width := 54;
+    Result.AutoSize := False;
+    Inc(xHistory, 56);
+  end;
+
+  function AddPicker(ADateTime: TDateTime): TDateTimePicker;
+  begin
+    // DateTimeCtrls 包的日期时间选择器：点右侧箭头弹日历，不用手工输入。
+    Result := TDateTimePicker.Create(FHistoryControls);
+    Result.Parent := FHistoryControls;
+    Result.Kind := dtkDateTime;
+    Result.TimeFormat := tf24;
+    Result.TimeDisplay := tdHMS;   // 保留秒，和归档记录精度一致
+    Result.Left := xHistory;
+    Result.Top := 4;
+    Result.Width := 165;
+    Result.DateTime := ADateTime;
+    Inc(xHistory, 170);
+  end;
+
+  function AddButton(const ACaption: string; AWidth, ATag: Integer;
+    AOnClick: TNotifyEvent): TButton;
+  begin
+    Result := TButton.Create(FHistoryControls);
+    Result.Parent := FHistoryControls;
+    Result.Caption := ACaption;
+    Result.Left := xHistory;
+    Result.Top := 4;
+    Result.Width := AWidth;
+    Result.Height := 25;
+    Result.Tag := ATag;
+    Result.OnClick := AOnClick;
+    Inc(xHistory, AWidth + 8);
+  end;
+
+begin
+  // 坐标相对 FHistoryControls（它占满工具栏右侧剩余空间）。
+  xHistory := 8;
+  AddLabel('开始时间');
+  FHistoryStartPicker := AddPicker(FHistoryStart);
+  AddLabel('结束时间');
+  FHistoryEndPicker := AddPicker(FHistoryEnd);
+  AddButton('最近5分钟', 78, 5, @HistoryRecentClick);
+  AddButton('最近1小时', 78, 60, @HistoryRecentClick);
+  AddButton('查询 >>', 70, 0, @HistoryQueryClick);
+end;
+
+procedure THMITrendViewer.HistoryRecentClick(Sender: TObject);
+var
+  minutes: Integer;
+begin
+  if not (Sender is TButton) then Exit;
+  minutes := TButton(Sender).Tag;
+  FHistoryStartPicker.DateTime := Now - minutes / 1440;
+  FHistoryEndPicker.DateTime := Now;
+end;
+
+procedure THMITrendViewer.HistoryQueryClick(Sender: TObject);
+var
+  t0, t1: TDateTime;
+begin
+  t0 := FHistoryStartPicker.DateTime;
+  t1 := FHistoryEndPicker.DateTime;
+  if t1 <= t0 then
+  begin
+    FStatusLabel.Caption := '历史查询失败：结束时间必须大于开始时间。';
+    Exit;
+  end;
+  ZoomTo(t0, t1);
+end;
+
+procedure THMITrendViewer.SetShowHistoryBar(AValue: Boolean);
+begin
+  if FShowHistoryBar = AValue then Exit;
+  FShowHistoryBar := AValue;
+  // 只隐藏查询控件，工具栏按钮仍然保留。
+  if Assigned(FHistoryControls) then FHistoryControls.Visible := AValue;
+end;
+
 procedure THMITrendViewer.Loaded;
 begin
   inherited Loaded;
@@ -588,6 +725,10 @@ begin
   ApplyAxis;
   FChart.Legend.Visible := FShowLegend;
   FToolbar.Visible := FShowToolbar;
+  // 历史查询区在 Loaded 时跟属性最终值对齐（lfm 流式赋值可能晚于 Create）。
+  FHistoryControls.Visible := FShowHistoryBar;
+  FHistoryStartPicker.DateTime := FHistoryStart;
+  FHistoryEndPicker.DateTime := FHistoryEnd;
   // 设计期勾了 AutoLoadConfig 时，这里把 INI 里的曲线配置读进来，
   // 省掉 FormCreate 里逐条 AddTag 的代码。LoadConfig 内部会自行重建曲线。
   if FAutoLoadConfig then LoadConfig;
@@ -728,6 +869,23 @@ procedure THMITrendViewer.SetAutoAxis(AValue: Boolean);
 begin
   if FAutoAxis = AValue then Exit;
   FAutoAxis := AValue;
+  ApplyAxis;
+end;
+
+procedure THMITrendViewer.SetAxisStep(AValue: Double);
+begin
+  if FAxisStep = AValue then Exit;
+  if AValue < 0 then AValue := 0;
+  FAxisStep := AValue;
+  ApplyAxis;
+end;
+
+procedure THMITrendViewer.SetAxisDecimals(AValue: Integer);
+begin
+  if FAxisDecimals = AValue then Exit;
+  if AValue < -1 then AValue := -1;
+  if AValue > 6 then AValue := 6;
+  FAxisDecimals := AValue;
   ApplyAxis;
 end;
 
@@ -901,6 +1059,68 @@ begin
       ax.Range.Min := FAxisMin;
       ax.Range.Max := FAxisMax;
     end;
+  end;
+  // Y 轴刻度分辨率（间隔 / 小数位）跟随范围一起套用。
+  ApplyYAxisResolution;
+end;
+
+procedure THMITrendViewer.ApplyYAxisResolution;
+var
+  i, n: Integer;
+  ax: TChartAxis;
+  lo, hi, v, step: Double;
+  fmt: string;
+begin
+  if not Assigned(FChart) then Exit;
+  // 每次重算都从空集合重建，避免多次刷新后刻度点重复。
+  FYMarkSource.Clear;
+  step := FAxisStep;
+  if (step > 0) and (step < 1e-12) then step := 1e-12;
+
+  if FAxisDecimals >= 0 then
+    fmt := '%.' + IntToStr(FAxisDecimals) + 'f'
+  else
+    fmt := '';
+
+  for i := 0 to FChart.AxisList.Count - 1 do
+  begin
+    ax := FChart.AxisList[i];
+    if not (ax.Alignment in [calLeft, calRight]) then Continue;
+
+    // 小数位：TAChart 的 Marks.Format 走 Format()，第一个参数是数值本身。
+    // 对垂直轴取的是刻度值（见 tacustomsource.pas 的 ValuesInRange.Put），
+    // 因此 %.Nf 正好控制 Y 轴标签的小数位数；空串恢复默认自动格式。
+    ax.Marks.Format := fmt;
+
+    if step > 0 then
+    begin
+      // 固定刻度间隔：按当前轴的实际显示范围，从 lo 起每隔 step 放一个刻度。
+      lo := ax.Range.Min;
+      hi := ax.Range.Max;
+      if hi <= lo then
+      begin
+        lo := FAxisMin;
+        hi := FAxisMax;
+      end;
+      if hi <= lo then
+      begin
+        lo := 0;
+        hi := 100;
+      end;
+      // 最多 500 个刻度，防止 step 过小导致集合爆炸。
+      n := 0;
+      v := Math.Ceil(lo / step) * step;
+      while (v <= hi + step * 1e-6) and (n < 500) do
+      begin
+        // ListChartSource 对垂直轴取 Y 值作刻度值，X 只作占位。
+        FYMarkSource.Add(0, v);
+        Inc(n);
+        v := v + step;
+      end;
+      ax.Marks.Source := FYMarkSource;
+    end
+    else
+      ax.Marks.Source := nil;  // 0 = 交回 TAChart 自动 nice steps
   end;
 end;
 
@@ -1106,6 +1326,12 @@ procedure THMITrendViewer.ZoomTo(AStartTime, AEndTime: TDateTime);
 begin
   FHistoryStart := AStartTime;
   FHistoryEnd := AEndTime;
+  // 组态窗口 / 代码调用 ZoomTo 时，同步主界面工具栏上的查询框。
+  if Assigned(FHistoryStartPicker) then
+  begin
+    FHistoryStartPicker.DateTime := AStartTime;
+    FHistoryEndPicker.DateTime := AEndTime;
+  end;
   FMode := tmHistory;
   FUpdateTimer.Enabled := False;
   UpdateHistory;
@@ -1154,6 +1380,8 @@ begin
     ini.WriteBool('General', 'AutoAxis', FAutoAxis);
     ini.WriteFloat('General', 'AxisMin', FAxisMin);
     ini.WriteFloat('General', 'AxisMax', FAxisMax);
+    ini.WriteFloat('General', 'AxisStep', FAxisStep);
+    ini.WriteInteger('General', 'AxisDecimals', FAxisDecimals);
     ini.WriteInteger('General', 'Count', FCurves.Count);
     for i := 0 to FCurves.Count - 1 do
     begin
@@ -1204,6 +1432,10 @@ begin
     FAutoAxis := ini.ReadBool('General', 'AutoAxis', FAutoAxis);
     FAxisMin := ini.ReadFloat('General', 'AxisMin', FAxisMin);
     FAxisMax := ini.ReadFloat('General', 'AxisMax', FAxisMax);
+    FAxisStep := ini.ReadFloat('General', 'AxisStep', FAxisStep);
+    if FAxisStep < 0 then FAxisStep := 0;
+    FAxisDecimals := ini.ReadInteger('General', 'AxisDecimals', FAxisDecimals);
+    if (FAxisDecimals < -1) or (FAxisDecimals > 6) then FAxisDecimals := -1;
     // 配置里的 TimeRange 是直接赋给字段的（不走 setter），这里补一次换算。
     UpdateRefreshTicks;
     FTickCount := 0;

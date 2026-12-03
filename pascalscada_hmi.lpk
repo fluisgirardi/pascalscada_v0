@@ -306,7 +306,7 @@ Built on top of LCL controls, added SCADA features like Tag link and security"/>
       </Item68>
     </Files>
     <CompatibilityMode Value="True"/>
-    <RequiredPkgs Count="8">
+    <RequiredPkgs Count="10">
       <Item1>
         <PackageName Value="pascalscada_db"/>
         <MinVersion Minor="8" Release="1" Valid="True"/>
@@ -347,7 +347,7 @@ Built on top of LCL controls, added SCADA features like Tag link and security"/>
         <PackageName Value="SQLDBLaz"/>
       </Item9>
       <Item10>
-        <PackageName Value="sqlite3laz"/>
+        <PackageName Value="DateTimeCtrls"/>
       </Item10>
     </RequiredPkgs>
     <UsageOptions>

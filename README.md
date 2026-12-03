@@ -228,12 +228,24 @@ history playback. This snapshot is **experimental / test stage**
   configuration dialog (multi-select/batch add, custom colors, point styles,
   apply-to-all, save/load INI). `AutoLoadConfig` restores the saved INI at
   startup.
+- History queries are available directly from the toolbar: the start/end
+  fields are dropdown date/time pickers (seconds included), next to the
+  "最近5分钟" / "最近1小时" shortcuts and "查询 >>" button
+  (`ShowHistoryBar=False` hides them). The same controls are also in the
+  configuration dialog. This adds a dependency on Lazarus' DateTimeCtrls
+  package in `pascalscada_hmi.lpk`.
 - Documentation: `docs/trend_viewer_cn.md` and chapter 33 of the Chinese
   user manual (PDF).
 
+Y-axis resolution is configurable through `AxisStep` (tick interval; 0 = auto)
+and `AxisDecimals` (label decimals; -1 = auto) — both available in the
+object inspector, the configuration dialog and the INI file.
+
 Known limits: no long-run / many-curve stress test; history mode needs
-`sqlite3.dll`; INI writes can fail on restricted directories (the dialog
-reports the error). See the test-stage notes in chapter 33.
+`sqlite3.dll` next to the application exe only (the IDE itself does not need
+it — `pascalscada_hmi.lpk` has no `sqlite3laz` dependency); INI writes can fail
+on restricted directories (the dialog reports the error). See the test-stage
+notes in chapter 33.
 
 ## License
 
