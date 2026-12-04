@@ -34,7 +34,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, ExtCtrls, ComCtrls, StdCtrls, Buttons,
-  Dialogs, Graphics, IniFiles, Math, DateUtils, DateTimePicker,
+  Dialogs, Graphics, IniFiles, Math, DateUtils, DateTimePicker, ImgList, Types,
   TAGraph, TASeries, TASources, TAChartUtils, TACustomSource, TATextElements,
   TAChartAxis, TAChartAxisUtils, TATypes, PLCNumber, hmitagarchive;
 
@@ -116,6 +116,7 @@ type
   private
     FChart: TChart;
     FToolbar: TToolBar;
+    FToolImages: TImageList;  // 工具栏 16x16 图标（代码中绘制，无外部图片依赖）
     // 工具栏同一行右侧平铺的历史查询区：开始/结束时间 + 快捷区间 + 查询。
     // 放在主界面上，无需打开组态窗口即可查历史曲线。
     FHistoryBar: TPanel;
@@ -172,6 +173,7 @@ type
     procedure SetAxisDecimals(AValue: Integer);
     procedure ApplyYAxisResolution;
     procedure TimerElapsed(Sender: TObject);
+    procedure BuildToolImages;
     procedure BuildToolbar;
     procedure UpdateLive;
     procedure UpdateHistory;
@@ -259,6 +261,15 @@ implementation
 
 uses
   hmitrendconfigdlg;
+
+const
+  { 工具栏图标：图形按 16x16 基准坐标描述，再统一缩放到实际边长。
+    放大时重绘而不是拉伸位图，线条才不会发虚。 }
+  TOOL_ICON_BASE = 16;
+  TOOL_ICON_SIZE = 24;
+  { 顶栏统一高度。工具栏图标、日期框、快捷按钮全部按此高度垂直居中，
+    避免"图标偏上、输入框偏下"的错位。 }
+  TOPBAR_HEIGHT = 38;
 
 procedure Register;
 begin
@@ -535,24 +546,41 @@ begin
   FHistoryBar := TPanel.Create(Self);
   FHistoryBar.Parent := Self;
   FHistoryBar.Align := alTop;
-  FHistoryBar.Height := 34;
+  FHistoryBar.Height := TOPBAR_HEIGHT;
   FHistoryBar.BevelOuter := bvNone;
   // 顶栏容器：左边是原有的在线/历史/组态/导出/保存/重载工具栏，
   // 右边紧挨着平铺历史查询控件（见 BuildHistoryBar）。
+  // 整条顶栏用统一中心线：工具栏按钮、标签、日期框、快捷按钮都按
+  // (TOPBAR_HEIGHT - 控件高度) / 2 计算 Top，图标与时间框才严格居中对齐。
   FHistoryControls := TPanel.Create(Self);
   FHistoryControls.Parent := FHistoryBar;
   FHistoryControls.Align := alClient;
   FHistoryControls.BevelOuter := bvNone;
 
+  FToolImages := TImageList.Create(Self);
+  FToolImages.Width := TOOL_ICON_SIZE;
+  FToolImages.Height := TOOL_ICON_SIZE;
+  BuildToolImages;
+
   FToolbar := TToolBar.Create(Self);
   FToolbar.Parent := FHistoryBar;
   FToolbar.Align := alLeft;
-  // 6 个按钮各留固定宽度，文字之间才有空隙；宽度太小会被压得连在一起。
+  // 图标按钮：只显示图标、不显示文字，靠 Hint 悬停提示说明功能。
   // TToolBar 统一用 ButtonWidth 控制按钮宽度，单个 TToolButton.Width 会被覆盖。
-  FToolbar.ButtonWidth := 48;
-  FToolbar.Width := 296;
-  FToolbar.Height := 30;
-  FToolbar.ShowCaptions := True;
+  FToolbar.Images := FToolImages;
+  FToolbar.ButtonWidth := 34;
+  FToolbar.Width := 6 * 34 + 4;
+  FToolbar.Height := TOPBAR_HEIGHT;
+  FToolbar.ShowCaptions := False;
+  // 关键：默认 EdgeBorders=[ebTop]、ButtonHeight=22，按钮会贴着顶栏上沿排，
+  // 图标中心明显高于右侧日期框。去掉上边框、让按钮占满整行，
+  // 图标在按钮内垂直居中，中心就落在整条顶栏的中心线上。
+  FToolbar.EdgeBorders := [];
+  FToolbar.AutoSize := False;
+  FToolbar.ButtonHeight := TOPBAR_HEIGHT;
+  // LCL 的 ShowHint 会被 ParentShowHint 覆盖：显式关掉继承，提示才真正生效。
+  FToolbar.ParentShowHint := False;
+  FToolbar.ShowHint := True;
   // 注意：TToolButton 是 TGraphicControl，点击时只触发按钮自己的 OnClick
   // （Sender = 按钮），不会触发 TToolBar.OnClick。事件必须逐个绑到按钮上，
   // 否则所有工具栏按钮（在线/历史/组态/导出/保存/重载）点击都没有反应。
@@ -580,17 +608,129 @@ begin
   if Assigned(FChart) then
     FChart.BottomAxis.Marks.Source := nil;
   FreeAndNil(FCurves);
+  FreeAndNil(FToolImages);
   inherited Destroy;
+end;
+
+procedure THMITrendViewer.BuildToolImages;
+var
+  bmp: TBitmap;
+  i, ix, iy: Integer;
+  ang: Double;
+
+  { 图形仍按 16x16 基准坐标书写，统一缩放到 TOOL_ICON_SIZE。
+    放大时重绘而不是拉伸位图，边缘才不会发虚。 }
+  function Sc(V: Integer): Integer;
+  begin
+    Result := V * TOOL_ICON_SIZE div TOOL_ICON_BASE;
+  end;
+
+  procedure Prepare;
+  begin
+    bmp := TBitmap.Create;
+    bmp.Width := TOOL_ICON_SIZE;
+    bmp.Height := TOOL_ICON_SIZE;
+    bmp.Canvas.Brush.Style := bsSolid;
+    // 洋红作透明底色（下面图标都不用洋红），AddMasked 后只留下图形。
+    bmp.Canvas.Brush.Color := clFuchsia;
+    bmp.Canvas.FillRect(Rect(0, 0, TOOL_ICON_SIZE, TOOL_ICON_SIZE));
+    bmp.Canvas.Pen.Width := 2;
+  end;
+
+  procedure Finish;
+  begin
+    FToolImages.AddMasked(bmp, clFuchsia);
+    bmp.Free;
+  end;
+
+begin
+  FToolImages.Clear;
+  // 0 在线：绿色圆 + 白色播放三角
+  Prepare;
+  bmp.Canvas.Brush.Color := clLime;
+  bmp.Canvas.Pen.Color := clGreen;
+  bmp.Canvas.Ellipse(Sc(1), Sc(1), Sc(15), Sc(15));
+  bmp.Canvas.Brush.Color := clWhite;
+  bmp.Canvas.Pen.Color := clWhite;
+  bmp.Canvas.Polygon([Point(Sc(6), Sc(4)), Point(Sc(6), Sc(12)),
+                      Point(Sc(12), Sc(8))]);
+  Finish;
+  // 1 历史：时钟
+  Prepare;
+  bmp.Canvas.Brush.Color := clWhite;
+  bmp.Canvas.Pen.Color := clNavy;
+  bmp.Canvas.Ellipse(Sc(1), Sc(1), Sc(15), Sc(15));
+  bmp.Canvas.MoveTo(Sc(8), Sc(8));
+  bmp.Canvas.LineTo(Sc(8), Sc(4));
+  bmp.Canvas.MoveTo(Sc(8), Sc(8));
+  bmp.Canvas.LineTo(Sc(11), Sc(10));
+  Finish;
+  // 2 组态：齿轮
+  Prepare;
+  bmp.Canvas.Brush.Color := clSilver;
+  bmp.Canvas.Pen.Color := clGray;
+  for i := 0 to 7 do
+  begin
+    ang := i * Pi / 4;
+    ix := Sc(8) + Round(Sc(6) * Cos(ang));
+    iy := Sc(8) + Round(Sc(6) * Sin(ang));
+    bmp.Canvas.FillRect(Rect(ix - 2, iy - 2, ix + 2, iy + 2));
+  end;
+  bmp.Canvas.Ellipse(Sc(3), Sc(3), Sc(13), Sc(13));
+  bmp.Canvas.Brush.Color := clFuchsia;
+  bmp.Canvas.Pen.Color := clGray;
+  bmp.Canvas.Ellipse(Sc(6), Sc(6), Sc(10), Sc(10));
+  Finish;
+  // 3 导出：表格 + 向下箭头
+  Prepare;
+  bmp.Canvas.Brush.Color := clWhite;
+  bmp.Canvas.Pen.Color := clGray;
+  bmp.Canvas.Rectangle(Sc(1), Sc(2), Sc(10), Sc(13));
+  bmp.Canvas.MoveTo(Sc(1), Sc(5));
+  bmp.Canvas.LineTo(Sc(10), Sc(5));
+  bmp.Canvas.MoveTo(Sc(5), Sc(5));
+  bmp.Canvas.LineTo(Sc(5), Sc(13));
+  bmp.Canvas.Brush.Color := clLime;
+  bmp.Canvas.Pen.Color := clGreen;
+  bmp.Canvas.Rectangle(Sc(11), Sc(3), Sc(13), Sc(9));
+  bmp.Canvas.Polygon([Point(Sc(9), Sc(8)), Point(Sc(15), Sc(8)),
+                      Point(Sc(12), Sc(14))]);
+  Finish;
+  // 4 保存：软盘
+  Prepare;
+  bmp.Canvas.Brush.Color := clNavy;
+  bmp.Canvas.Pen.Color := clNavy;
+  bmp.Canvas.Rectangle(Sc(2), Sc(2), Sc(14), Sc(14));
+  bmp.Canvas.Brush.Color := clWhite;
+  bmp.Canvas.FillRect(Rect(Sc(5), Sc(3), Sc(11), Sc(8)));
+  bmp.Canvas.Brush.Color := clSilver;
+  bmp.Canvas.FillRect(Rect(Sc(5), Sc(9), Sc(11), Sc(14)));
+  Finish;
+  // 5 重载：循环箭头
+  Prepare;
+  bmp.Canvas.Brush.Style := bsClear;
+  bmp.Canvas.Pen.Color := clBlue;
+  bmp.Canvas.Pen.Width := 3;
+  bmp.Canvas.Arc(Sc(2), Sc(2), Sc(14), Sc(14), 45 * 16, 330 * 16);
+  bmp.Canvas.Brush.Style := bsSolid;
+  bmp.Canvas.Brush.Color := clBlue;
+  bmp.Canvas.Pen.Color := clBlue;
+  bmp.Canvas.Polygon([Point(Sc(2), Sc(4)), Point(Sc(2), Sc(10)),
+                      Point(Sc(7), Sc(7))]);
+  Finish;
 end;
 
 procedure THMITrendViewer.BuildToolbar;
 
-  function AddButton(const ACaption, AHint: string; ATag: Integer): TToolButton;
+  function AddButton(const AHint: string; AImageIndex, ATag: Integer): TToolButton;
   begin
     Result := TToolButton.Create(FToolbar);
     Result.Parent := FToolbar;
-    Result.Caption := ACaption;
+    Result.Caption := '';          // 纯图标按钮，文字改到 Hint 里
     Result.Hint := AHint;
+    Result.ParentShowHint := False;
+    Result.ShowHint := True;
+    Result.ImageIndex := AImageIndex;
     Result.Tag := ATag;
     Result.OnClick := @ToolbarClick;
   end;
@@ -598,12 +738,12 @@ procedure THMITrendViewer.BuildToolbar;
 begin
   while FToolbar.ButtonCount > 0 do
     FToolbar.Buttons[0].Free;
-  AddButton('在线', '切换到在线实时模式', 0);
-  AddButton('历史', '切换到历史查询模式', 1);
-  AddButton('组态', '打开曲线组态窗口（添加/删除曲线、设置颜色与点样式）', 2);
-  AddButton('导出', '导出曲线数据为 CSV', 3);
-  AddButton('保存', '把当前曲线配置保存到 INI', 5);
-  AddButton('重载', '从 INI 重载曲线配置', 4);
+  AddButton('在线：切换到实时模式', 0, 0);
+  AddButton('历史：切换到历史查询', 1, 1);
+  AddButton('组态：添加/删除曲线、设置颜色与点样式', 2, 2);
+  AddButton('导出：把曲线数据存成 CSV', 3, 3);
+  AddButton('保存：把曲线配置写入 INI', 4, 5);
+  AddButton('重载：从 INI 读取曲线配置', 5, 4);
 end;
 
 procedure THMITrendViewer.ToolbarClick(Sender: TObject);
@@ -623,6 +763,11 @@ begin
 end;
 
 procedure THMITrendViewer.BuildHistoryBar;
+const
+  { 右侧控件统一高度与统一的垂直中心：所有控件的中心都落在
+    TOPBAR_HEIGHT/2 上，与左侧图标按钮的中心严格一致。 }
+  CTRL_H = 26;
+  CTRL_TOP = (TOPBAR_HEIGHT - CTRL_H) div 2;
 var
   xHistory: Integer;
 
@@ -632,9 +777,11 @@ var
     Result.Parent := FHistoryControls;
     Result.Caption := ACaption;
     Result.Left := xHistory;
-    Result.Top := 10;
+    Result.Top := CTRL_TOP;
     Result.Width := 54;
+    Result.Height := CTRL_H;
     Result.AutoSize := False;
+    Result.Layout := tlCenter;   // 文字在标签框内垂直居中
     Inc(xHistory, 56);
   end;
 
@@ -647,8 +794,9 @@ var
     Result.TimeFormat := tf24;
     Result.TimeDisplay := tdHMS;   // 保留秒，和归档记录精度一致
     Result.Left := xHistory;
-    Result.Top := 4;
+    Result.Top := CTRL_TOP;
     Result.Width := 165;
+    Result.Height := CTRL_H;
     Result.DateTime := ADateTime;
     Inc(xHistory, 170);
   end;
@@ -660,9 +808,9 @@ var
     Result.Parent := FHistoryControls;
     Result.Caption := ACaption;
     Result.Left := xHistory;
-    Result.Top := 4;
+    Result.Top := CTRL_TOP;
     Result.Width := AWidth;
-    Result.Height := 25;
+    Result.Height := CTRL_H;
     Result.Tag := ATag;
     Result.OnClick := AOnClick;
     Inc(xHistory, AWidth + 8);

@@ -228,6 +228,15 @@ history playback. This snapshot is **experimental / test stage**
   configuration dialog (multi-select/batch add, custom colors, point styles,
   apply-to-all, save/load INI). `AutoLoadConfig` restores the saved INI at
   startup.
+- The toolbar uses six 24x24 icon buttons (no text captions, Chinese hover hints):
+  green play = live mode, clock = history mode, gear = curve configuration,
+  green down-arrow = export CSV, floppy disk = save config to INI, blue circular
+  arrow = reload config from INI. The icons are drawn in code from a 16-unit
+  base grid into a 24x24 `TImageList` at runtime (redrawn, not stretched, so
+  edges stay sharp), so no external image files are required. The whole top bar
+  has one shared 38px height and every control is placed at
+  `(bar height - control height) / 2`, so the icons and the date/time pickers
+  are vertically centered on the same line.
 - History queries are available directly from the toolbar: the start/end
   fields are dropdown date/time pickers (seconds included), next to the
   "最近5分钟" / "最近1小时" shortcuts and "查询 >>" button
