@@ -36,7 +36,7 @@ uses
   Classes, SysUtils, Forms, Controls, ExtCtrls, ComCtrls, StdCtrls, Buttons,
   Dialogs, Graphics, IniFiles, Math, DateUtils, DateTimePicker, ImgList, Types,
   TAGraph, TASeries, TASources, TAChartUtils, TACustomSource, TATextElements,
-  TAChartAxis, TAChartAxisUtils, TATypes, PLCNumber, hmitagarchive;
+  TAChartAxis, TAChartAxisUtils, TATools, TATypes, PLCNumber, hmitagarchive;
 
 type
 
@@ -115,6 +115,14 @@ type
   THMITrendViewer = class(TCustomPanel)
   private
     FChart: TChart;
+    // 历史模式交互工具集：滚轮缩放 / 左键框选放大 / 右键拖拽平移。
+    // 工具由 FChart 拥有（Owner），析构时随图表一起释放。
+    FChartTools: TChartToolset;
+    FZoomDrag: TZoomDragTool;
+    FZoomWheel: TZoomMouseWheelTool;
+    FPanDrag: TPanDragTool;
+    // 一次历史查询后的完整可视范围，供「还原整段」使用。
+    FHistoryFullExtent: TDoubleRect;
     FToolbar: TToolBar;
     FToolImages: TImageList;  // 工具栏 16x16 图标（代码中绘制，无外部图片依赖）
     // 工具栏同一行右侧平铺的历史查询区：开始/结束时间 + 快捷区间 + 查询。
@@ -186,6 +194,10 @@ type
     procedure HistoryQueryClick(Sender: TObject);
     procedure SetShowHistoryBar(AValue: Boolean);
     procedure ChartMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    procedure ChartDblClick(Sender: TObject);
+    procedure BuildChartTools;
+    procedure ApplyInteractionMode;
+    procedure ResetHistoryView;
     procedure GetMarkText(Sender: TObject; var AText: String; AMark: Double);
     function CurveByTagName(const AName: string): THMITrendCurve;
   protected
@@ -540,6 +552,8 @@ begin
   FChart.LeftAxis.Title.Caption := '数值';
   FYMarkSource := TListChartSource.Create(Self);
   FChart.OnMouseMove := @ChartMouseMove;
+  FChart.OnDblClick := @ChartDblClick;
+  BuildChartTools;
   ApplyTimeAxis;
 
   FShowHistoryBar := True;
@@ -1309,6 +1323,9 @@ begin
     Exit;
   FTickCount := 0;
 
+  // 在线模式：恢复 X 轴 Range 驱动，并清掉历史模式可能留下的缩放。
+  ApplyInteractionMode;
+
   // 先按 MaxPoints 裁掉最旧的记录，再取裁剪后的首尾当 X 轴范围，
   // 这样刷新后的曲线正好铺满绘图区，左右都不会留空。
   for i := 0 to FCurves.Count - 1 do
@@ -1340,7 +1357,11 @@ var
   times, values: TDoubleArray;
   minT, maxT: Double;
   hasData: Boolean;
+  ext: TDoubleRect;
 begin
+  // 模式相关的工具开关与 X 轴范围策略在这里统一处理（幂等），
+  // 这样 SetMode / ZoomTo / Loaded 各条路径进入历史模式都一致。
+  ApplyInteractionMode;
   if not Assigned(FArchive) then
   begin
     FStatusLabel.Caption := '历史模式：未连接归档组件';
@@ -1366,35 +1387,40 @@ begin
   // 历史曲线的 X 轴按"实际查到的记录"缩放，而不是强用查询区间：
   // 否则查 1 小时却只有十几秒数据时，所有点会挤在中间一个像素上，
   // 看起来像是没有历史数据。只有一条记录时左右各留 30 秒，便于观察。
-  FChart.BottomAxis.Range.UseMin := True;
-  FChart.BottomAxis.Range.UseMax := True;
-  if hasData then
+  // 这里改用 LogicalExtent 而不是固定 Axis.Range：固定 Range 会把
+  // ChartTools 的缩放/平移裁掉，历史模式必须让可视范围可写。
+  if not hasData then
   begin
-    if maxT - minT < 1 / 86400 then
-    begin
-      minT := minT - 30 / 86400;
-      maxT := maxT + 30 / 86400;
-    end;
-    FChart.BottomAxis.Range.Min := minT;
-    FChart.BottomAxis.Range.Max := maxT;
+    minT := FHistoryStart;
+    maxT := FHistoryEnd;
   end
-  else
+  else if maxT - minT < 1 / 86400 then
   begin
-    FChart.BottomAxis.Range.Min := FHistoryStart;
-    FChart.BottomAxis.Range.Max := FHistoryEnd;
+    minT := minT - 30 / 86400;
+    maxT := maxT + 30 / 86400;
   end;
   ApplyAxis;
   BindTimeMarkSource;
+  // 先清掉上一次查询留下的缩放，让 TAChart 按当前数据 / Y 轴设置算出
+  // 完整逻辑范围，再把 X 覆盖成实际记录时间段，作为「还原整段」的基准。
+  FChart.ZoomFull(True);
+  ext := FChart.LogicalExtent;
+  ext.a.X := minT;
+  ext.b.X := maxT;
+  FHistoryFullExtent := ext;
+  FChart.LogicalExtent := ext;
   FChart.Invalidate;
   if hasData then
     FStatusLabel.Caption := Format('历史 · %s ~ %s · %d 条曲线 · 数据 %s ~ %s',
       [FormatDateTime('yyyy-mm-dd hh:nn:ss', FHistoryStart),
        FormatDateTime('hh:nn:ss', FHistoryEnd), FCurves.Count,
        FormatDateTime('hh:nn:ss', minT), FormatDateTime('hh:nn:ss', maxT)])
+      + ' · 滚轮缩放/左键框选/右键拖拽/双击还原'
   else
     FStatusLabel.Caption := Format('历史 · %s ~ %s · %d 条曲线 · 无记录（检查归档 Active / TagName / 时间范围）',
       [FormatDateTime('yyyy-mm-dd hh:nn:ss', FHistoryStart),
-       FormatDateTime('hh:nn:ss', FHistoryEnd), FCurves.Count]);
+       FormatDateTime('hh:nn:ss', FHistoryEnd), FCurves.Count])
+      + ' · 滚轮缩放/左键框选/右键拖拽/双击还原';
 end;
 
 procedure THMITrendViewer.RefreshData;
@@ -1468,6 +1494,81 @@ procedure THMITrendViewer.SetCurveVisible(AIndex: Integer; AVisible: Boolean);
 begin
   if (AIndex < 0) or (AIndex >= FCurves.Count) then Exit;
   FCurves.Items[AIndex].Visible := AVisible;
+end;
+
+procedure THMITrendViewer.BuildChartTools;
+begin
+  // 只有历史模式需要交互：滚轮以指针为中心缩放、左键框选放大、
+  // 右键拖拽平移。在线模式每个刷新周期都会重设范围，工具必须禁用，
+  // 否则用户的缩放会被下一次采集冲掉（切换见 ApplyInteractionMode）。
+  FChartTools := TChartToolset.Create(FChart);
+  FChart.Toolset := FChartTools;
+
+  FZoomWheel := TZoomMouseWheelTool.Create(FChart);
+  FZoomWheel.Toolset := FChartTools;
+  FZoomWheel.Shift := [];
+  // TAChart 默认 ZoomFactor=1.0 等于不缩放，必须显式给步长。
+  // 其 MouseWheelUp 用 1/ZoomFactor、MouseWheelDown 用 ZoomFactor，
+  // 取 <1 才能让「向上滚 = 放大」符合通常习惯。
+  FZoomWheel.ZoomFactor := 1 / 1.2;
+  // Y 方向的因子 = ZoomFactor*ZoomRatio（向上时再除以 ZoomRatio），
+  // 令其恒等于 1，滚轮就只缩放时间轴，Y 轴刻度不会被连带放大/挤乱。
+  FZoomWheel.ZoomRatio := 1 / FZoomWheel.ZoomFactor;
+  FZoomWheel.FixedPoint := True;   // 以鼠标所在位置为缩放中心
+  FZoomWheel.Enabled := False;
+
+  FZoomDrag := TZoomDragTool.Create(FChart);
+  FZoomDrag.Toolset := FChartTools;
+  FZoomDrag.Shift := [ssLeft];
+  // 框选只放大时间轴：Y 固定为完整数据范围，避免纵向被一起拉伸。
+  FZoomDrag.RatioLimit := zrlFixedY;
+  // 默认 RestoreExtentOn 含 zreClick（左键单击即还原），容易误触；
+  // 还原统一交给双击，这里全部关掉。
+  FZoomDrag.RestoreExtentOn := [];
+  FZoomDrag.Enabled := False;
+
+  FPanDrag := TPanDragTool.Create(FChart);
+  FPanDrag.Toolset := FChartTools;
+  FPanDrag.Shift := [ssRight];
+  FPanDrag.Directions := [pdLeft, pdRight];  // 只沿时间轴左右平移
+  FPanDrag.Enabled := False;
+end;
+
+procedure THMITrendViewer.ApplyInteractionMode;
+var
+  inHistory: Boolean;
+begin
+  if not Assigned(FChartTools) then Exit;
+  inHistory := (FMode = tmHistory);
+  FZoomDrag.Enabled := inHistory;
+  FZoomWheel.Enabled := inHistory;
+  FPanDrag.Enabled := inHistory;
+  if inHistory then
+  begin
+    // 固定 Axis.Range 会把 ChartTools 改动的可视范围裁掉，历史模式
+    // 必须关掉 X 轴 Range，改由 LogicalExtent 控制（见 UpdateHistory）。
+    FChart.BottomAxis.Range.UseMin := False;
+    FChart.BottomAxis.Range.UseMax := False;
+  end
+  else
+  begin
+    // 回到在线：恢复 Range 驱动的滚动窗口，并清掉历史模式留下的缩放。
+    FChart.BottomAxis.Range.UseMin := True;
+    FChart.BottomAxis.Range.UseMax := True;
+    FChart.ZoomFull(True);
+  end;
+end;
+
+procedure THMITrendViewer.ResetHistoryView;
+begin
+  if not Assigned(FChart) then Exit;
+  FChart.LogicalExtent := FHistoryFullExtent;
+  FStatusLabel.Caption := '历史 · 已还原整段 · 滚轮缩放 / 左键框选 / 右键拖拽平移 / 双击还原';
+end;
+
+procedure THMITrendViewer.ChartDblClick(Sender: TObject);
+begin
+  if FMode = tmHistory then ResetHistoryView;
 end;
 
 procedure THMITrendViewer.ZoomTo(AStartTime, AEndTime: TDateTime);

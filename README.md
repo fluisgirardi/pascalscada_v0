@@ -243,6 +243,15 @@ history playback. This snapshot is **experimental / test stage**
   (`ShowHistoryBar=False` hides them). The same controls are also in the
   configuration dialog. This adds a dependency on Lazarus' DateTimeCtrls
   package in `pascalscada_hmi.lpk`.
+- In history mode the chart has mouse interaction (TAChart toolset, enabled
+  only in history mode): mouse wheel zooms the time axis around the cursor
+  (up = zoom in, ~20% per notch), left-drag zooms to a selection rectangle,
+  right-drag pans horizontally, and double-click restores the full query
+  range. Only the X (time) axis is zoomed/panned — Y-axis ticks stay unchanged.
+  These gestures change the current view only; they do not re-query the
+  archive, so use the start/end pickers + "查询 >>" to see other time ranges.
+  A new query or `ZoomTo` restores the full data range, and switching back to
+  live mode clears any history zoom.
 - Documentation: `docs/trend_viewer_cn.md` and chapter 33 of the Chinese
   user manual (PDF).
 
