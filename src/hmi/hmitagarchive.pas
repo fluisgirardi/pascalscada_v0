@@ -20,6 +20,10 @@
   - 本组件把"已创建的 tag"按周期采样写入 SQLite，作为趋势控件的历史数据源。
   - 时间戳用 TDateTime 浮点直接存 REAL，查询时用 Between 区间。
   - 归档项通过 Tag 属性引用真实标签组件；通过 FreeNotification 感知标签释放。
+  - 默认只 INSERT、不删除，数据会一直增长。需要"只保留最近 N 天"时把
+    RetentionDays 设为 N，组件会定期自动 DELETE 超期记录；MaxRowsPerTag
+    设为 N 时再按每个标签只保留最新 N 行。两者可同时生效，0 = 不限制。
+    PurgeNow 可手动立刻清理（带 True 参数额外执行 VACUUM 归还磁盘空间）。
 
   TEST STAGE / 测试阶段（2026-12-01）：
   本单元是 trendviewer-test-stage 快照的历史数据源部分，仅用于功能测试，
@@ -78,7 +82,10 @@ type
     FSampleInterval: LongWord;
     FEnabled: Boolean;
     FActive: Boolean;
+    FRetentionDays: Integer;
     FMaxRowsPerTag: Integer;
+    FLastPurge: TDateTime;
+    FLastPurgeInfo: string;
     FTimer: TTimer;
     FConn: TSQLite3Connection;
     FTransaction: TSQLTransaction;
@@ -106,13 +113,16 @@ type
                       out ATimes, AValues: TDoubleArray): Boolean;
     function TagNames(AList: TStrings): Integer;
     procedure DeleteBefore(ACutoffTime: TDateTime);
+    procedure PurgeNow(AVacuum: Boolean = False);
     property LastError: string read FLastError;
+    property LastPurgeInfo: string read FLastPurgeInfo;
   published
     property Items: THMITagArchiveItems read FItems write SetItems;
     property DatabasePath: string read FDatabasePath write SetDatabasePath;
     property SampleInterval: LongWord read FSampleInterval write SetSampleInterval default 1000;
     property Enabled: Boolean read FEnabled write SetEnabled default True;
     property Active: Boolean read FActive write SetActive default False;
+    property RetentionDays: Integer read FRetentionDays write FRetentionDays default 0;
     property MaxRowsPerTag: Integer read FMaxRowsPerTag write FMaxRowsPerTag default 0;
   end;
 
@@ -122,6 +132,11 @@ implementation
 
 uses
   Math, DateUtils;
+
+const
+  { 自动清理的最短检查间隔（分钟）。两个上限都为 0 时完全不做检查，
+    因此默认配置下组件行为与以前完全一致。 }
+  PURGE_CHECK_MINUTES = 60;
 
 procedure Register;
 begin
@@ -222,7 +237,10 @@ begin
   FSampleInterval := 1000;
   FEnabled := True;
   FActive := False;
+  FRetentionDays := 0;
   FMaxRowsPerTag := 0;
+  FLastPurge := 0;
+  FLastPurgeInfo := '尚未清理';
   FDatabasePath := '';
   FConn := nil;
   FTransaction := nil;
@@ -434,6 +452,14 @@ begin
         try FTransaction.Rollback; except end;
     end;
   end;
+
+  { 自动保留策略：两个上限都为 0 时完全不碰数据库，保持旧行为；
+    否则至少间隔 PURGE_CHECK_MINUTES 分钟检查一次，首次采样立即清理，
+    这样程序一启动就能把上次运行遗留的超期数据清掉。 }
+  if (FRetentionDays > 0) or (FMaxRowsPerTag > 0) then
+    if (FLastPurge = 0) or
+       (Now - FLastPurge >= PURGE_CHECK_MINUTES / 1440) then
+      PurgeNow;
 end;
 
 function THMITagArchive.QueryRaw(const ATagName: string;
@@ -497,12 +523,100 @@ procedure THMITagArchive.DeleteBefore(ACutoffTime: TDateTime);
 begin
   if (not FActive) or (not Assigned(FConn)) then Exit;
   try
+    if FTransaction.Active then FTransaction.Commit;
     FQuery.SQL.Text := 'DELETE FROM tag_samples WHERE ts < :cut';
     FQuery.ParamByName('cut').AsFloat := ACutoffTime;
     FQuery.ExecSQL;
+    if FTransaction.Active then FTransaction.Commit;
+    FLastError := '';
   except
     on E: Exception do
       FLastError := E.Message;
+  end;
+end;
+
+procedure THMITagArchive.PurgeNow(AVacuum: Boolean);
+var
+  names: TStringList;
+  i: Integer;
+  savedOpts: TSQLTransactionOptions;
+begin
+  if (not FActive) or (not Assigned(FConn)) then Exit;
+  FLastPurge := Now;
+  names := TStringList.Create;
+  try
+    try
+      if FTransaction.Active then FTransaction.Commit;
+
+      { 先取出库里出现过的全部标签名，避免清理时复用同一个 FQuery 造成冲突 }
+      FQuery.SQL.Text := 'SELECT DISTINCT tagname FROM tag_samples';
+      FQuery.Open;
+      try
+        while not FQuery.EOF do
+        begin
+          names.Add(FQuery.FieldByName('tagname').AsString);
+          FQuery.Next;
+        end;
+      finally
+        FQuery.Close;
+      end;
+      if FTransaction.Active then FTransaction.Commit;
+
+      { ① 按保留天数删掉 cut 之前的记录（不分标签） }
+      if FRetentionDays > 0 then
+      begin
+        FQuery.SQL.Text := 'DELETE FROM tag_samples WHERE ts < :cut';
+        FQuery.ParamByName('cut').AsFloat := Now - FRetentionDays;
+        FQuery.ExecSQL;
+        if FTransaction.Active then FTransaction.Commit;
+      end;
+
+      { ② 按每个标签的行数上限删掉最旧的记录。
+        LIMIT -1 OFFSET N = 跳过最新 N 行、取其余全部，再按 rowid 删除。 }
+      if FMaxRowsPerTag > 0 then
+      begin
+        for i := 0 to names.Count - 1 do
+        begin
+          FQuery.SQL.Text :=
+            'DELETE FROM tag_samples WHERE rowid IN (' +
+            'SELECT rowid FROM tag_samples WHERE tagname = :tn ' +
+            'ORDER BY ts DESC LIMIT -1 OFFSET :maxrows)';
+          FQuery.ParamByName('tn').AsString := names[i];
+          FQuery.ParamByName('maxrows').AsInteger := FMaxRowsPerTag;
+          FQuery.ExecSQL;
+        end;
+        if FTransaction.Active then FTransaction.Commit;
+      end;
+
+      { VACUUM 只能在 SQLite 的 autocommit 状态执行。sqldb 会在 ExecSQL
+        之前自动 BEGIN，所以临时把事务切到隐式模式（不发 BEGIN）。 }
+      if AVacuum then
+      begin
+        if FTransaction.Active then FTransaction.Commit;
+        savedOpts := FTransaction.Options;
+        try
+          FTransaction.Options := savedOpts + [stoUseImplicit];
+          FQuery.SQL.Text := 'VACUUM';
+          FQuery.ExecSQL;
+          if FTransaction.Active then FTransaction.Commit;
+        finally
+          FTransaction.Options := savedOpts;
+        end;
+      end;
+
+      FLastPurgeInfo := Format('上次清理 %s（RetentionDays=%d，MaxRowsPerTag=%d）',
+        [FormatDateTime('yyyy-mm-dd hh:nn:ss', FLastPurge),
+         FRetentionDays, FMaxRowsPerTag]);
+      FLastError := '';
+    except
+      on E: Exception do
+      begin
+        FLastError := '清理失败：' + E.Message;
+        FLastPurgeInfo := FLastError;
+      end;
+    end;
+  finally
+    names.Free;
   end;
 end;
 

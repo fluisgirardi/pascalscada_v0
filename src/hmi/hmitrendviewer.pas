@@ -32,7 +32,10 @@ unit hmitrendviewer;
 
 interface
 
+{ zstream 必须排在 Graphics 之前：它导出 cldefault，与 Graphics.clDefault
+  同名；FPC 按 uses 中后出现者优先解析，放最后会遮蔽 LCL 颜色常量。 }
 uses
+  zstream,
   Classes, SysUtils, Forms, Controls, ExtCtrls, ComCtrls, StdCtrls, Buttons,
   Dialogs, Graphics, IniFiles, Math, DateUtils, DateTimePicker, ImgList, Types,
   TAGraph, TASeries, TASources, TAChartUtils, TACustomSource, TATextElements,
@@ -200,6 +203,7 @@ type
     procedure ResetHistoryView;
     procedure GetMarkText(Sender: TObject; var AText: String; AMark: Double);
     function CurveByTagName(const AName: string): THMITrendCurve;
+    function ResolveConfigFile(const AFileName: string): string;
   protected
     procedure Loaded; override;
     procedure Resize; override;
@@ -215,6 +219,7 @@ type
     procedure SaveConfig(const AFileName: string = '');
     procedure LoadConfig(const AFileName: string = '');
     procedure ExportCSV(const AFileName: string = '');
+    procedure ExportPDF(const AFileName: string = '');
     procedure SetCurveColor(AIndex: Integer; AColor: TColor);
     procedure SetCurveVisible(AIndex: Integer; AVisible: Boolean);
     procedure ZoomTo(AStartTime, AEndTime: TDateTime);
@@ -562,7 +567,7 @@ begin
   FHistoryBar.Align := alTop;
   FHistoryBar.Height := TOPBAR_HEIGHT;
   FHistoryBar.BevelOuter := bvNone;
-  // 顶栏容器：左边是原有的在线/历史/组态/导出/保存/重载工具栏，
+  // 顶栏容器：左边是在线/历史/组态/导出/PDF 图标工具栏，
   // 右边紧挨着平铺历史查询控件（见 BuildHistoryBar）。
   // 整条顶栏用统一中心线：工具栏按钮、标签、日期框、快捷按钮都按
   // (TOPBAR_HEIGHT - 控件高度) / 2 计算 Top，图标与时间框才严格居中对齐。
@@ -583,7 +588,7 @@ begin
   // TToolBar 统一用 ButtonWidth 控制按钮宽度，单个 TToolButton.Width 会被覆盖。
   FToolbar.Images := FToolImages;
   FToolbar.ButtonWidth := 34;
-  FToolbar.Width := 6 * 34 + 4;
+  FToolbar.Width := 5 * 34 + 4;
   FToolbar.Height := TOPBAR_HEIGHT;
   FToolbar.ShowCaptions := False;
   // 关键：默认 EdgeBorders=[ebTop]、ButtonHeight=22，按钮会贴着顶栏上沿排，
@@ -597,7 +602,7 @@ begin
   FToolbar.ShowHint := True;
   // 注意：TToolButton 是 TGraphicControl，点击时只触发按钮自己的 OnClick
   // （Sender = 按钮），不会触发 TToolBar.OnClick。事件必须逐个绑到按钮上，
-  // 否则所有工具栏按钮（在线/历史/组态/导出/保存/重载）点击都没有反应。
+  // 否则所有工具栏按钮（在线/历史/组态/导出/PDF）点击都没有反应。
 
   FStatusLabel := TLabel.Create(Self);
   FStatusLabel.Parent := Self;
@@ -710,27 +715,16 @@ begin
   bmp.Canvas.Polygon([Point(Sc(9), Sc(8)), Point(Sc(15), Sc(8)),
                       Point(Sc(12), Sc(14))]);
   Finish;
-  // 4 保存：软盘
+  // 4 PDF：红底白字，与绿箭头（CSV）区分开
   Prepare;
-  bmp.Canvas.Brush.Color := clNavy;
-  bmp.Canvas.Pen.Color := clNavy;
-  bmp.Canvas.Rectangle(Sc(2), Sc(2), Sc(14), Sc(14));
-  bmp.Canvas.Brush.Color := clWhite;
-  bmp.Canvas.FillRect(Rect(Sc(5), Sc(3), Sc(11), Sc(8)));
-  bmp.Canvas.Brush.Color := clSilver;
-  bmp.Canvas.FillRect(Rect(Sc(5), Sc(9), Sc(11), Sc(14)));
-  Finish;
-  // 5 重载：循环箭头
-  Prepare;
+  bmp.Canvas.Brush.Color := clRed;
+  bmp.Canvas.Pen.Color := clMaroon;
+  bmp.Canvas.Rectangle(Sc(2), Sc(1), Sc(14), Sc(15));
   bmp.Canvas.Brush.Style := bsClear;
-  bmp.Canvas.Pen.Color := clBlue;
-  bmp.Canvas.Pen.Width := 3;
-  bmp.Canvas.Arc(Sc(2), Sc(2), Sc(14), Sc(14), 45 * 16, 330 * 16);
-  bmp.Canvas.Brush.Style := bsSolid;
-  bmp.Canvas.Brush.Color := clBlue;
-  bmp.Canvas.Pen.Color := clBlue;
-  bmp.Canvas.Polygon([Point(Sc(2), Sc(4)), Point(Sc(2), Sc(10)),
-                      Point(Sc(7), Sc(7))]);
+  bmp.Canvas.Font.Color := clWhite;
+  bmp.Canvas.Font.Size := 7;
+  bmp.Canvas.Font.Style := [fsBold];
+  bmp.Canvas.TextOut(Sc(2), Sc(5), 'PDF');
   Finish;
 end;
 
@@ -756,8 +750,7 @@ begin
   AddButton('历史：切换到历史查询', 1, 1);
   AddButton('组态：添加/删除曲线、设置颜色与点样式', 2, 2);
   AddButton('导出：把曲线数据存成 CSV', 3, 3);
-  AddButton('保存：把曲线配置写入 INI', 4, 5);
-  AddButton('重载：从 INI 读取曲线配置', 5, 4);
+  AddButton('PDF：把当前显示的曲线保存为 PDF', 4, 4);
 end;
 
 procedure THMITrendViewer.ToolbarClick(Sender: TObject);
@@ -769,10 +762,9 @@ begin
   case btn.Tag of
     0: Mode := tmLive;
     1: Mode := tmHistory;
-    2: ShowConfigDialog;
-    3: ExportCSV;
-    4: LoadConfig;
-    5: SaveConfig;
+    2: ShowConfigDialog;   // 保存 / 另存为 / 加载 / 打开配置都在该窗口内
+    3: ExportCSV;   // 内部含另存对话框、状态栏与结果提示
+    4: ExportPDF;   // 内部含另存对话框、状态栏与结果提示
   end;
 end;
 
@@ -1611,6 +1603,13 @@ begin
   ShowTrendConfigDialog(Self);
 end;
 
+function THMITrendViewer.ResolveConfigFile(const AFileName: string): string;
+begin
+  Result := AFileName;
+  if Result = '' then Result := FConfigFile;
+  if Result = '' then Result := ChangeFileExt(ParamStr(0), '.trend.ini');
+end;
+
 procedure THMITrendViewer.SaveConfig(const AFileName: string);
 var
   ini: TIniFile;
@@ -1618,9 +1617,7 @@ var
   i: Integer;
   c: THMITrendCurve;
 begin
-  fn := AFileName;
-  if fn = '' then fn := FConfigFile;
-  if fn = '' then fn := ChangeFileExt(ParamStr(0), '.trend.ini');
+  fn := ResolveConfigFile(AFileName);
   ini := TIniFile.Create(fn);
   try
     ini.WriteInteger('General', 'Mode', Ord(FMode));
@@ -1650,6 +1647,8 @@ begin
   finally
     ini.Free;
   end;
+  if Assigned(FStatusLabel) then
+    FStatusLabel.Caption := '已保存曲线配置到：' + fn;
 end;
 
 procedure THMITrendViewer.LoadConfig(const AFileName: string);
@@ -1661,10 +1660,13 @@ var
   comp: TComponent;
   s: string;
 begin
-  fn := AFileName;
-  if fn = '' then fn := FConfigFile;
-  if fn = '' then fn := ChangeFileExt(ParamStr(0), '.trend.ini');
-  if not FileExists(fn) then Exit;
+  fn := ResolveConfigFile(AFileName);
+  if not FileExists(fn) then
+  begin
+    if Assigned(FStatusLabel) then
+      FStatusLabel.Caption := '配置文件不存在：' + fn;
+    Exit;
+  end;
   ini := TIniFile.Create(fn);
   try
     FMode := THMITrendMode(ini.ReadInteger('General', 'Mode', Ord(FMode)));
@@ -1720,41 +1722,396 @@ begin
   finally
     ini.Free;
   end;
+  if Assigned(FStatusLabel) then
+    FStatusLabel.Caption := '已从 INI 重载曲线配置：' + fn;
 end;
 
 procedure THMITrendViewer.ExportCSV(const AFileName: string);
+type
+  TDoubleDyn = array of Double;
+  TDoubleDynArray = array of TDoubleDyn;
 var
-  fn: string;
+  fn, line, s, msg: string;
+  dlg: TSaveDialog;
   f: TStringList;
-  i, j: Integer;
+  fs: TFileStream;
+  bom: AnsiString;
+  i, j, k, total, rows: Integer;
   c: THMITrendCurve;
-  times, values: TDoubleArray;
-  line: string;
+  src: TListChartSource;
+  curveTimes, curveVals: TDoubleDynArray;
+  allTimes, uniqTimes: TDoubleDyn;
+  t, tol: Double;
+  interactive: Boolean;
+
+  procedure SortDoubles(var A: TDoubleDyn; L, R: Integer);
+  var
+    ii, jj: Integer;
+    p, tmp: Double;
+  begin
+    ii := L;
+    jj := R;
+    p := A[(L + R) div 2];
+    repeat
+      while A[ii] < p do Inc(ii);
+      while A[jj] > p do Dec(jj);
+      if ii <= jj then
+      begin
+        tmp := A[ii]; A[ii] := A[jj]; A[jj] := tmp;
+        Inc(ii); Dec(jj);
+      end;
+    until ii > jj;
+    if L < jj then SortDoubles(A, L, jj);
+    if ii < R then SortDoubles(A, ii, R);
+  end;
+
+  { CSV 数值统一用小数点：某些区域设置下 DecimalSeparator 是逗号，
+    直接用 FloatToStr 会把一个数拆成两列。 }
+  function CsvFloat(V: Double): string;
+  begin
+    Result := StringReplace(FloatToStr(V),
+      DefaultFormatSettings.DecimalSeparator, '.', [rfReplaceAll]);
+  end;
+
+  { 曲线标题里可能带逗号/引号/换行，按 CSV 规则加双引号。 }
+  function CsvQuote(const S: string): string;
+  begin
+    if (Pos(',', S) > 0) or (Pos('"', S) > 0) or
+       (Pos(#10, S) > 0) or (Pos(#13, S) > 0) then
+      Result := '"' + StringReplace(S, '"', '""', [rfReplaceAll]) + '"'
+    else
+      Result := S;
+  end;
+
 begin
+  curveTimes := nil;
+  curveVals := nil;
+  allTimes := nil;
+  uniqTimes := nil;
+  { 工具栏按钮调用时走另存对话框并弹结果提示；代码里带文件名调用时
+    保持静默，只更新状态栏，便于自动化/批处理使用。 }
+  interactive := (AFileName = '');
   fn := AFileName;
-  if fn = '' then
-    fn := ChangeFileExt(ParamStr(0), '.trend.csv');
+  if interactive then
+  begin
+    dlg := TSaveDialog.Create(Self);
+    try
+      dlg.Filter := 'CSV 数据 (*.csv)|*.csv|所有文件 (*.*)|*.*';
+      dlg.DefaultExt := 'csv';
+      dlg.FileName := ChangeFileExt(ParamStr(0), '.trend.csv');
+      dlg.Options := dlg.Options + [ofOverwritePrompt];
+      if not dlg.Execute then Exit;
+      fn := dlg.FileName;
+    finally
+      dlg.Free;
+    end;
+  end;
+
+  { 在线/历史两种模式都从曲线自己的 TListChartSource 取数：
+    在线是采集集合，历史是本次查询填充进来的记录。这样导出的是
+    "当前图上看到的数据"，也不再依赖归档组件的 Active 状态。 }
+  SetLength(curveTimes, FCurves.Count);
+  SetLength(curveVals, FCurves.Count);
+  total := 0;
+  for i := 0 to FCurves.Count - 1 do
+  begin
+    c := FCurves.Items[i];
+    src := c.Source;
+    if not Assigned(src) then Continue;
+    SetLength(curveTimes[i], src.Count);
+    SetLength(curveVals[i], src.Count);
+    for j := 0 to src.Count - 1 do
+    begin
+      curveTimes[i][j] := src.Item[j]^.X;
+      curveVals[i][j] := src.Item[j]^.Y;
+    end;
+    Inc(total, src.Count);
+  end;
+  if total = 0 then
+  begin
+    if Assigned(FStatusLabel) then
+      FStatusLabel.Caption := '导出：当前没有可导出的数据';
+    if interactive then
+      ShowMessage('当前没有可导出的数据。' + LineEnding +
+        '在线模式请先运行采集；历史模式请先查询到记录。');
+    Exit;
+  end;
+
+  { 把所有曲线的时间点合成一列：在线模式同一 tick 的时间戳完全相同，
+    1.5ms 容差去重后每行各曲线都有值；历史模式不同 tag 的采样时刻
+    若有偏差，则缺值的那一列留空，仍是标准宽表。 }
+  SetLength(allTimes, total);
+  k := 0;
+  for i := 0 to FCurves.Count - 1 do
+    for j := 0 to High(curveTimes[i]) do
+    begin
+      allTimes[k] := curveTimes[i][j];
+      Inc(k);
+    end;
+  SortDoubles(allTimes, 0, High(allTimes));
+  tol := 1.5 / 86400000;   // 1.5 毫秒，TDateTime 以天为单位
+  SetLength(uniqTimes, total);
+  rows := 0;
+  for j := 0 to High(allTimes) do
+    if (rows = 0) or (allTimes[j] - uniqTimes[rows - 1] > tol) then
+    begin
+      uniqTimes[rows] := allTimes[j];
+      Inc(rows);
+    end;
+
   f := TStringList.Create;
   try
     line := 'timestamp';
     for i := 0 to FCurves.Count - 1 do
-      line := line + ',' + FCurves.Items[i].DisplayName;
+      line := line + ',' + CsvQuote(FCurves.Items[i].DisplayName);
     f.Add(line);
 
-    for i := 0 to FCurves.Count - 1 do
+    for j := 0 to rows - 1 do
     begin
-      c := FCurves.Items[i];
-      if FMode = tmHistory then
+      t := uniqTimes[j];
+      line := FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', t);
+      for i := 0 to FCurves.Count - 1 do
       begin
-        if not Assigned(FArchive) then Continue;
-        if not FArchive.QueryRaw(c.TagName, FHistoryStart, FHistoryEnd, times, values) then Continue;
-        for j := 0 to High(times) do
-          f.Add(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', times[j]) + ',' + FloatToStr(values[j]));
+        s := '';
+        { 同一时间容差内若有多条记录（例如控件启动时已采到一个点），
+          取最后一条即最新的值，避免命中旧值。 }
+        for k := 0 to High(curveTimes[i]) do
+          if Abs(curveTimes[i][k] - t) <= tol then
+            s := CsvFloat(curveVals[i][k]);
+        line := line + ',' + s;
+      end;
+      f.Add(line);
+    end;
+
+    try
+      fs := TFileStream.Create(fn, fmCreate);
+      try
+        { UTF-8 BOM，Excel 打开时中文曲线标题不乱码 }
+        bom := #$EF#$BB#$BF;
+        fs.WriteBuffer(bom[1], 3);
+        s := f.Text;
+        if s <> '' then fs.WriteBuffer(s[1], Length(s));
+      finally
+        fs.Free;
+      end;
+    except
+      on E: Exception do
+      begin
+        if Assigned(FStatusLabel) then
+          FStatusLabel.Caption := '导出失败：' + E.Message;
+        if interactive then
+          ShowMessage('导出失败：' + E.Message + '（可换到可写目录再试）');
+        Exit;
       end;
     end;
-    f.SaveToFile(fn);
+
+    msg := Format('已导出 %d 行 / %d 条曲线到：%s',
+      [rows, FCurves.Count, fn]);
+    if Assigned(FStatusLabel) then FStatusLabel.Caption := msg;
+    if interactive then ShowMessage(msg);
   finally
     f.Free;
+  end;
+end;
+
+{ PDF 文本里的括号和反斜杠要转义；标题只用 ASCII，Helvetica 可直接显示。 }
+function PdfEscapeText(const S: string): string;
+begin
+  Result := StringReplace(S, '\', '\\', [rfReplaceAll]);
+  Result := StringReplace(Result, '(', '\(', [rfReplaceAll]);
+  Result := StringReplace(Result, ')', '\)', [rfReplaceAll]);
+end;
+
+{ 把 24 位位图写成单页 PDF：位图用 zlib(FlateDecode) 无损嵌入，页面按
+  96dpi（0.75pt/px）铺满图像，上方留一行 Helvetica 说明文字。不依赖任何
+  PDF 组件包，生成的 PDF 任何阅读器都能打开。 }
+procedure WriteChartPDF(const AFileName: string; ABmp: TBitmap;
+  const ATitle: string);
+var
+  fs: TFileStream;
+  rgb: TBytes;
+  comp, bmpStream: TMemoryStream;
+  cs: TCompressionStream;
+  offsets: array[1..6] of Int64;
+  w, h, x, y, k, i: Integer;
+  bmpH, rowBytes, bytesPerPixel, compression, srcRow: Integer;
+  offBits: LongWord;
+  hdr, src: PByte;
+  dispW, dispH, pw, ph: Double;
+  xrefPos: Int64;
+  content: AnsiString;
+
+  procedure Put(const AText: AnsiString);
+  begin
+    if AText <> '' then fs.WriteBuffer(AText[1], Length(AText));
+  end;
+
+  procedure Obj(ANum: Integer; const ABody: AnsiString);
+  begin
+    offsets[ANum] := fs.Position;
+    Put(AnsiString(IntToStr(ANum)) + ' 0 obj'#10);
+    Put(ABody);
+    Put('endobj'#10);
+  end;
+
+  function Num(V: Double): AnsiString;
+  begin
+    Result := AnsiString(StringReplace(FormatFloat('0.###', V),
+      DefaultFormatSettings.DecimalSeparator, '.', []));
+  end;
+
+  function Pad10(V: Int64): AnsiString;
+  begin
+    Result := AnsiString(IntToStr(V));
+    while Length(Result) < 10 do Result := '0' + Result;
+  end;
+
+begin
+  rgb := nil;
+  bmpStream := TMemoryStream.Create;
+  comp := TMemoryStream.Create;
+  try
+    { 不直接读 ScanLine：LCL 的 TBitmap 改 PixelFormat 后 ScanLine 会读到
+      全 0。改成把位图写成标准 BMP 流，再按 DIB 自己解析像素，最稳妥。 }
+    ABmp.SaveToStream(bmpStream);
+    hdr := PByte(bmpStream.Memory);
+    if (bmpStream.Size < 54) or (PByte(hdr)^ <> Ord('B')) or
+       (PByte(hdr + 1)^ <> Ord('M')) then
+      raise Exception.Create('图表位图格式不受支持（不是 BMP）');
+    offBits := PLongWord(hdr + 10)^;
+    w := PInteger(hdr + 18)^;
+    bmpH := PInteger(hdr + 22)^;
+    h := Abs(bmpH);
+    bytesPerPixel := PWord(hdr + 28)^ div 8;
+    compression := PInteger(hdr + 30)^;
+    if (w <= 0) or (h <= 0) or (bytesPerPixel < 3) or (compression <> 0) then
+      raise Exception.Create('图表位图格式不受支持（需未压缩 24/32 位 BMP）');
+    rowBytes := ((w * bytesPerPixel * 8 + 31) div 32) * 4;
+    if offBits + LongWord(rowBytes) * LongWord(h) > LongWord(bmpStream.Size) then
+      raise Exception.Create('图表位图数据不完整');
+
+    { BMP 默认自下而上、BGR 顺序；PDF 图像第一行是顶部、RGB 顺序。 }
+    SetLength(rgb, w * h * 3);
+    k := 0;
+    for y := 0 to h - 1 do
+    begin
+      if bmpH > 0 then srcRow := h - 1 - y else srcRow := y;
+      src := hdr + Integer(offBits) + srcRow * rowBytes;
+      for x := 0 to w - 1 do
+      begin
+        rgb[k] := src[x * bytesPerPixel + 2]; Inc(k);   // R
+        rgb[k] := src[x * bytesPerPixel + 1]; Inc(k);   // G
+        rgb[k] := src[x * bytesPerPixel];     Inc(k);   // B
+      end;
+    end;
+
+    cs := TCompressionStream.Create(zstream.cldefault, comp);
+    try
+      cs.Write(rgb[0], Length(rgb));
+    finally
+      cs.Free;   // 析构时把 zlib 缓冲 flush 到 comp
+    end;
+
+    dispW := w * 0.75;
+    dispH := h * 0.75;
+    pw := dispW + 40;
+    ph := dispH + 20 + 28;
+    content :=
+      'q'#10 +
+      Num(dispW) + ' 0 0 ' + Num(dispH) + ' 20 20 cm'#10 +
+      '/Im0 Do'#10 +
+      'Q'#10 +
+      'BT /F1 9 Tf 1 0 0 1 20 ' + Num(20 + dispH + 8) + ' Tm (' +
+      AnsiString(PdfEscapeText(ATitle)) + ') Tj ET'#10;
+
+    fs := TFileStream.Create(AFileName, fmCreate);
+    try
+      Put('%PDF-1.4'#10'%'#$E2#$E3#$CF#$D3#10);
+      Obj(1, '<< /Type /Catalog /Pages 2 0 R >>'#10);
+      Obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'#10);
+      Obj(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' +
+        Num(pw) + ' ' + Num(ph) + ']'#10 +
+        '  /Resources << /XObject << /Im0 4 0 R >> /Font << /F1 6 0 R >> >>'#10 +
+        '  /Contents 5 0 R >>'#10);
+      offsets[4] := fs.Position;
+      Put('4 0 obj'#10);
+      Put('<< /Type /XObject /Subtype /Image /Width ' +
+        AnsiString(IntToStr(w)) + ' /Height ' + AnsiString(IntToStr(h)) +
+        ' /ColorSpace /DeviceRGB /BitsPerComponent 8'#10 +
+        '   /Filter /FlateDecode /Length ' +
+        AnsiString(IntToStr(comp.Size)) + ' >>'#10);
+      Put('stream'#10);
+      if comp.Size > 0 then fs.WriteBuffer(comp.Memory^, comp.Size);
+      Put(#10'endstream'#10'endobj'#10);
+      Obj(5, '<< /Length ' + AnsiString(IntToStr(Length(content))) +
+        ' >>'#10'stream'#10 + content + 'endstream'#10);
+      Obj(6, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'#10);
+      xrefPos := fs.Position;
+      Put('xref'#10'0 7'#10'0000000000 65535 f '#10);
+      for i := 1 to 6 do
+        Put(Pad10(offsets[i]) + ' 00000 n '#10);
+      Put('trailer'#10'<< /Size 7 /Root 1 0 R >>'#10'startxref'#10 +
+        AnsiString(IntToStr(xrefPos)) + #10'%%EOF'#10);
+    finally
+      fs.Free;
+    end;
+  finally
+    comp.Free;
+    bmpStream.Free;
+  end;
+end;
+
+procedure THMITrendViewer.ExportPDF(const AFileName: string);
+var
+  fn, title, msg: string;
+  dlg: TSaveDialog;
+  bmp: TRasterImage;
+  interactive: Boolean;
+begin
+  interactive := (AFileName = '');
+  fn := AFileName;
+  if interactive then
+  begin
+    dlg := TSaveDialog.Create(Self);
+    try
+      dlg.Filter := 'PDF 文档 (*.pdf)|*.pdf|所有文件 (*.*)|*.*';
+      dlg.DefaultExt := 'pdf';
+      dlg.FileName := ChangeFileExt(ParamStr(0), '.trend.pdf');
+      dlg.Options := dlg.Options + [ofOverwritePrompt];
+      if not dlg.Execute then Exit;
+      fn := dlg.FileName;
+    finally
+      dlg.Free;
+    end;
+  end;
+
+  { SaveToImage 把图表按当前可视范围（含坐标轴、图例、曲线）画到位图，
+    历史模式下即为当前缩放后的视图。 }
+  bmp := FChart.SaveToImage(TBitmap);
+  try
+    if FMode = tmLive then
+      title := 'THMITrendViewer  Live  '
+    else
+      title := 'THMITrendViewer  History  ';
+    title := title + FormatDateTime('yyyy-mm-dd hh:nn:ss', Now) +
+      '  Curves: ' + IntToStr(FCurves.Count);
+    try
+      WriteChartPDF(fn, TBitmap(bmp), title);
+    except
+      on E: Exception do
+      begin
+        if Assigned(FStatusLabel) then
+          FStatusLabel.Caption := 'PDF 导出失败：' + E.Message;
+        if interactive then
+          ShowMessage('PDF 导出失败：' + E.Message + '（可换到可写目录再试）');
+        Exit;
+      end;
+    end;
+    msg := Format('已保存当前曲线为 PDF：%s', [fn]);
+    if Assigned(FStatusLabel) then FStatusLabel.Caption := msg;
+    if interactive then ShowMessage(msg);
+  finally
+    bmp.Free;
   end;
 end;
 

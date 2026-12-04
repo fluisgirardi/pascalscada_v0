@@ -217,6 +217,16 @@ history playback. This snapshot is **experimental / test stage**
 - `SampleInterval` (ms) is the acquisition period, `TimeRange` (ms) is the
   chart refresh period, and `MaxPoints` caps each collection with FIFO
   overwrite. These three are independent.
+- `MaxPoints` limits only the in-memory chart collection. The SQLite archive
+  (`THMITagArchive`) grows without bound by default. Set `RetentionDays = N`
+  to keep just the last N days — the component deletes older rows
+  automatically (once at startup, then at most once per hour) — and/or
+  `MaxRowsPerTag = N` to keep only the newest N rows per tag. Both default to
+  0 (disabled), so existing projects behave exactly as before. `PurgeNow`
+  cleans immediately; `PurgeNow(True)` also runs SQLite `VACUUM` to return
+  freed pages to disk. `LastPurgeInfo` / `LastError` report the result. With
+  retention enabled SQLite reuses freed pages, so the file stops growing; it
+  only shrinks when `VACUUM` is run.
 - The Y axis is controlled by `AutoAxis` (default `True`, auto-scale to the
   data), `AxisMin` (default 0) and `AxisMax` (default 100, used only when
   `AutoAxis=False`). An invalid range (`AxisMax <= AxisMin`) falls back to
@@ -228,10 +238,13 @@ history playback. This snapshot is **experimental / test stage**
   configuration dialog (multi-select/batch add, custom colors, point styles,
   apply-to-all, save/load INI). `AutoLoadConfig` restores the saved INI at
   startup.
-- The toolbar uses six 24x24 icon buttons (no text captions, Chinese hover hints):
+- The toolbar uses five 24x24 icon buttons (no text captions, Chinese hover hints):
   green play = live mode, clock = history mode, gear = curve configuration,
-  green down-arrow = export CSV, floppy disk = save config to INI, blue circular
-  arrow = reload config from INI. The icons are drawn in code from a 16-unit
+  green down-arrow = export CSV, red "PDF" = save the current chart as a PDF.
+  Saving/reloading the curve configuration is done from the configuration
+  dialog (gear button), which offers "save / save as / load / open" for the INI
+  file; the duplicate save/reload buttons have been removed from the toolbar.
+  The icons are drawn in code from a 16-unit
   base grid into a 24x24 `TImageList` at runtime (redrawn, not stretched, so
   edges stay sharp), so no external image files are required. The whole top bar
   has one shared 38px height and every control is placed at
@@ -252,6 +265,26 @@ history playback. This snapshot is **experimental / test stage**
   archive, so use the start/end pickers + "查询 >>" to see other time ranges.
   A new query or `ZoomTo` restores the full data range, and switching back to
   live mode clears any history zoom.
+- Export and save are separate, non-conflicting actions: the green down-arrow
+  calls `ExportCSV` (curve **data** → UTF-8 CSV), while `SaveConfig` (curve
+  **configuration** → INI) is called from the configuration dialog's
+  "save / save as" buttons or directly from code. Defaults are
+  `<exe>.trend.csv` and `<exe>.trend.ini`, so one never overwrites the other.
+  `ExportCSV` now exports the data currently shown by each curve in **both**
+  modes (live samples or the last history query, both stored in the curve's
+  `TListChartSource`): a Save-As dialog picks the target, timestamps from all
+  curves are merged into one column (1.5 ms tolerance, missing values blank),
+  numbers always use a dot decimal separator, and a UTF-8 BOM keeps Chinese
+  titles readable in Excel. A status-bar line plus a result dialog confirm the
+  export (the config dialog reports save/load results in its info bar); calling
+  `ExportCSV('out.csv')` from code skips the dialogs for batch use.
+- The red PDF button (`ExportPDF`) saves the **currently displayed chart** —
+  axes, ticks, legend and curves, including any history zoom — as a one-page
+  PDF. A Save-As dialog picks the filename; the chart is rendered with
+  `TChart.SaveToImage` and embedded losslessly (zlib / FlateDecode), so no PDF
+  component package or external tool is required. A small ASCII header line
+  records mode, time and curve count (Chinese labels come from the rendered
+  chart bitmap itself). `ExportPDF('out.pdf')` from code skips the dialogs.
 - Documentation: `docs/trend_viewer_cn.md` and chapter 33 of the Chinese
   user manual (PDF).
 
