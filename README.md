@@ -256,6 +256,19 @@ history playback. This snapshot is **experimental / test stage**
   (`ShowHistoryBar=False` hides them). The same controls are also in the
   configuration dialog. This adds a dependency on Lazarus' DateTimeCtrls
   package in `pascalscada_hmi.lpk`.
+- **Seamless live/history switching**: each curve keeps two independent
+  collections — the live acquisition collection (`Source`) and a
+  history/frozen collection (`HistSource`). Switching mode only re-binds the
+  series' data source; nothing is copied or cleared. Clicking the clock button
+  **freezes the chart on the frame you were looking at** (a snapshot of the
+  live collection) without querying the archive, while acquisition keeps
+  running in the background. Clicking "查询 >>" then replaces the display with
+  archive rows. Clicking the play button switches back to the live collection,
+  which already contains every sample taken while you were in history mode —
+  so the curve is **continuous, with no gap** when you return. The archive
+  component has its own timer and keeps writing regardless of the viewer's mode.
+  While staying in history mode the live collection is still trimmed to
+  `MaxPoints` (FIFO), so it cannot grow without bound.
 - In history mode the chart has mouse interaction (TAChart toolset, enabled
   only in history mode): mouse wheel zooms the time axis around the cursor
   (up = zoom in, ~20% per notch), left-drag zooms to a selection rectangle,
@@ -271,8 +284,9 @@ history playback. This snapshot is **experimental / test stage**
   "save / save as" buttons or directly from code. Defaults are
   `<exe>.trend.csv` and `<exe>.trend.ini`, so one never overwrites the other.
   `ExportCSV` now exports the data currently shown by each curve in **both**
-  modes (live samples or the last history query, both stored in the curve's
-  `TListChartSource`): a Save-As dialog picks the target, timestamps from all
+  modes (live samples, the frozen snapshot, or the last history query — always
+  the collection the series is currently bound to): a Save-As dialog picks the
+  target, timestamps from all
   curves are merged into one column (1.5 ms tolerance, missing values blank),
   numbers always use a dot decimal separator, and a UTF-8 BOM keeps Chinese
   titles readable in Excel. A status-bar line plus a result dialog confirm the

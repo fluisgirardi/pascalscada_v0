@@ -60,7 +60,12 @@ type
     FPointColor: TColor;
     FUseRightAxis: Boolean;
     FVisible: Boolean;
+    // 在线采集集合：Timer 每个 tick 往里追加，历史模式下也照常增长。
     FSource: TListChartSource;
+    // 历史/冻结显示集合：进入历史模式时先拷一份当前画面做快照，
+    // 点「查询 >>」后再用归档数据替换。与在线集合完全独立，
+    // 因此切历史不会清掉实时数据，切回在线立刻能接着显示。
+    FHistSource: TListChartSource;
     FSeries: TLineSeries;
     procedure ApplyPointStyle;
     procedure SetCaption(const AValue: string);
@@ -82,7 +87,15 @@ type
     procedure Assign(ASource: TPersistent); override;
     procedure ClearPoints;
     procedure AddPoint(ATime: TDateTime; AValue: Double);
+    // 显示集合按模式切换：在线用采集集合，历史用快照/查询集合。
+    procedure SetDisplayMode(AHistory: Boolean);
+    // 把采集集合的当前内容拷进历史集合（进入历史模式时的"冻结画面"）。
+    procedure SnapshotLiveToHist;
+    procedure ClearHistPoints;
+    procedure AddHistPoint(ATime: TDateTime; AValue: Double);
+    function DisplaySource: TListChartSource;
     property Source: TListChartSource read FSource;
+    property HistSource: TListChartSource read FHistSource;
     property Series: TLineSeries read FSeries;
   published
     property Tag: TPLCNumber read FTag write SetTag;
@@ -187,6 +200,8 @@ type
     procedure BuildToolImages;
     procedure BuildToolbar;
     procedure UpdateLive;
+    procedure CollectLivePoints;
+    procedure TrimLiveCollections;
     procedure UpdateHistory;
     procedure RebuildSeries;
     procedure ApplyAxis;
@@ -308,6 +323,7 @@ begin
   FUseRightAxis := False;
   FVisible := True;
   FSource := TListChartSource.Create(nil);
+  FHistSource := TListChartSource.Create(nil);
   FSeries := nil;
 end;
 
@@ -315,6 +331,7 @@ destructor THMITrendCurve.Destroy;
 begin
   FreeAndNil(FSeries);
   FreeAndNil(FSource);
+  FreeAndNil(FHistSource);
   inherited Destroy;
 end;
 
@@ -354,6 +371,51 @@ end;
 procedure THMITrendCurve.AddPoint(ATime: TDateTime; AValue: Double);
 begin
   if Assigned(FSource) then FSource.Add(ATime, AValue);
+end;
+
+procedure THMITrendCurve.ClearHistPoints;
+begin
+  if Assigned(FHistSource) then FHistSource.Clear;
+end;
+
+procedure THMITrendCurve.AddHistPoint(ATime: TDateTime; AValue: Double);
+begin
+  if Assigned(FHistSource) then FHistSource.Add(ATime, AValue);
+end;
+
+procedure THMITrendCurve.SnapshotLiveToHist;
+var
+  i: Integer;
+begin
+  if (not Assigned(FSource)) or (not Assigned(FHistSource)) then Exit;
+  FHistSource.BeginUpdate;
+  try
+    FHistSource.Clear;
+    for i := 0 to FSource.Count - 1 do
+      FHistSource.Add(FSource.Item[i]^.X, FSource.Item[i]^.Y);
+  finally
+    FHistSource.EndUpdate;
+  end;
+end;
+
+{ 切换曲线实际绑定的数据源。不重建 TLineSeries、不动采集集合，
+  所以在历史与在线之间来回切不会有任何数据丢失或重建开销。 }
+procedure THMITrendCurve.SetDisplayMode(AHistory: Boolean);
+var
+  target: TListChartSource;
+begin
+  if AHistory then target := FHistSource else target := FSource;
+  if not Assigned(FSeries) then Exit;
+  if FSeries.Source = target then Exit;
+  FSeries.Source := target;
+end;
+
+function THMITrendCurve.DisplaySource: TListChartSource;
+begin
+  if Assigned(FSeries) and (FSeries.Source is TListChartSource) then
+    Result := TListChartSource(FSeries.Source)
+  else
+    Result := FSource;
 end;
 
 procedure THMITrendCurve.SetCaption(const AValue: string);
@@ -887,11 +949,11 @@ begin
   // 省掉 FormCreate 里逐条 AddTag 的代码。LoadConfig 内部会自行重建曲线。
   if FAutoLoadConfig then LoadConfig;
   RebuildSeries;
+  // 采集定时器在两种模式下都要跑：历史模式只累积数据不重绘，
+  // 这样从历史切回在线时不会丢掉离开期间的数据（不会断层）。
+  FUpdateTimer.Enabled := True;
   if FMode = tmLive then
-  begin
-    FUpdateTimer.Enabled := True;
-    UpdateLive;
-  end
+    UpdateLive
   else
     UpdateHistory;
 end;
@@ -908,19 +970,53 @@ begin
 end;
 
 procedure THMITrendViewer.SetMode(AValue: THMITrendMode);
+var
+  i: Integer;
+  ext: TDoubleRect;
+  keepMin, keepMax: Double;
+  hasData: Boolean;
 begin
   if FMode = AValue then Exit;
   FMode := AValue;
   if FMode = tmLive then
   begin
-    FTickCount := FRefreshTicks;   // 切回在线模式立即刷新一次
+    // 切回在线：显示源换回采集集合（历史模式下它一直在增长，一条不少），
+    // 恢复 Range 驱动的滚动窗口，并立即刷新一次。
+    for i := 0 to FCurves.Count - 1 do
+      FCurves.Items[i].SetDisplayMode(False);
+    FTickCount := FRefreshTicks;
     FUpdateTimer.Enabled := True;
     UpdateLive;
   end
   else
   begin
-    FUpdateTimer.Enabled := False;
-    UpdateHistory;
+    // 切到历史：先把当前画面拷成快照，显示源切到快照集合。
+    // 采集集合保持不动、后台继续累积，所以这里既不清数据也不会断层。
+    // 在关闭 X 轴 Range 之前记下当前可视范围，切完再恢复，
+    // 让画面停在"点击历史那一刻"的样子，而不是跳成整段。
+    keepMin := FChart.BottomAxis.Range.Min;
+    keepMax := FChart.BottomAxis.Range.Max;
+    hasData := keepMax > keepMin;
+    for i := 0 to FCurves.Count - 1 do
+    begin
+      FCurves.Items[i].SnapshotLiveToHist;
+      FCurves.Items[i].SetDisplayMode(True);
+    end;
+    ApplyInteractionMode;   // 关掉 Range 驱动，改由 LogicalExtent 控制
+    BindTimeMarkSource;
+    FChart.ZoomFull(True);
+    ext := FChart.LogicalExtent;
+    if hasData then
+    begin
+      ext.a.X := keepMin;
+      ext.b.X := keepMax;
+    end;
+    FHistoryFullExtent := ext;
+    FChart.LogicalExtent := ext;
+    FChart.Invalidate;
+    FStatusLabel.Caption := Format(
+      '历史 · 已冻结当前画面（后台仍按 %d 毫秒采集）· 设好起止时间后点「查询 >>」查看归档数据',
+      [FSampleInterval]);
   end;
 end;
 
@@ -1132,19 +1228,21 @@ begin
   // TAChart 把记录的 X 值当作刻度值，OnGetMarkText 再格式化成时间文字，
   // 因此每个时间标签都精确对应一个真实采集点，无需任何配置。
   // 所有曲线在同一个 timer tick 里采样，时间戳一致，任意取一条即可。
-  // 优先取已有数据的曲线，避免第一条曲线没绑 Tag（永远空）时没刻度。
+  // 注意必须取**当前正在显示的**集合：历史模式用历史/冻结集合，
+  // 在线模式用采集集合，否则刻度会和曲线对不上。
   src := nil;
   for i := 0 to FCurves.Count - 1 do
-    if Assigned(FCurves.Items[i].Source) and (FCurves.Items[i].Source.Count > 0) then
+    if Assigned(FCurves.Items[i].DisplaySource) and
+       (FCurves.Items[i].DisplaySource.Count > 0) then
     begin
-      src := FCurves.Items[i].Source;
+      src := FCurves.Items[i].DisplaySource;
       Break;
     end;
   if src = nil then
     for i := 0 to FCurves.Count - 1 do
-      if Assigned(FCurves.Items[i].Source) then
+      if Assigned(FCurves.Items[i].DisplaySource) then
       begin
-        src := FCurves.Items[i].Source;
+        src := FCurves.Items[i].DisplaySource;
         Break;
       end;
   if FChart.BottomAxis.Marks.Source <> src then
@@ -1155,11 +1253,13 @@ procedure THMITrendViewer.RebuildSeries;
 var
   i: Integer;
   c: THMITrendCurve;
+  inHist: Boolean;
 begin
   // 先断开旧绑定：RemoveTag / RemoveAllTags / SetCurves 可能释放掉
   // Marks.Source 当前指向的那条曲线的数据集合。
   if Assigned(FChart) then
     FChart.BottomAxis.Marks.Source := nil;
+  inHist := (FMode = tmHistory);
   for i := 0 to FCurves.Count - 1 do
   begin
     c := FCurves.Items[i];
@@ -1167,8 +1267,11 @@ begin
     begin
       c.FSeries := TLineSeries.Create(FChart);
       FChart.AddSeries(c.FSeries);
-      c.FSeries.Source := c.Source;
-    end;
+    end
+    else
+      c.Series.Source := nil;   // 旧 Source 可能已随前一条曲线释放，先断开
+    // 重建后按当前模式重新指定数据源，避免历史模式下新曲线绑到采集集合。
+    c.SetDisplayMode(inHist);
     ApplyCurveStyle(c);
   end;
   // 曲线增删后重新把 X 轴刻度绑到当前第一条曲线的数据集合。
@@ -1280,31 +1383,63 @@ end;
 
 procedure THMITrendViewer.TimerElapsed(Sender: TObject);
 begin
-  if FMode = tmLive then UpdateLive;
+  { 采集定时器在历史模式下**不停**：每个 tick 仍然读 tag 并追加到采集集合，
+    只是不重绘图表（历史画面冻结在快照上）。这样切回在线时集合里
+    已经累积了离开期间的全部数据，曲线不会出现断层。 }
+  if FMode = tmLive then
+    UpdateLive
+  else
+  begin
+    CollectLivePoints;      // 后台继续采集，保证切回在线无缝
+    TrimLiveCollections;    // 守住 MaxPoints，长时间停在历史也不无限增长
+  end;
+end;
+
+{ 只采集不刷新：读一次所有 tag 并追加到采集集合。
+  历史模式下每个 tick 调用，保证后台数据连续。
+  注意这里**不裁剪**：在线模式下 X 轴 Range 只在刷新时刻更新，
+  若每个 tick 就淘汰最旧点，两次刷新之间左边会出现空档
+  （见 UpdateLive 里的说明）。裁剪统一在各模式自己的刷新点做。
+
+  去重：切回在线时 SetMode 会立即刷一次，若定时器刚好也触发，
+  会在几十毫秒内插两个几乎同时刻的点。距上一点不足采样周期 1/4
+  就跳过，避免图上出现重叠点。 }
+procedure THMITrendViewer.CollectLivePoints;
+var
+  i: Integer;
+  c: THMITrendCurve;
+  t: TDateTime;
+  v: Double;
+  minGap: Double;
+begin
+  t := Now;
+  minGap := FSampleInterval / 4 / 86400000;   // 毫秒 → TDateTime(天)
+  for i := 0 to FCurves.Count - 1 do
+  begin
+    c := FCurves.Items[i];
+    if not Assigned(c.Tag) then Continue;
+    if Assigned(c.Source) and (c.Source.Count > 0) and
+       (Abs(t - c.Source.Item[c.Source.Count - 1]^.X) < minGap) then
+      Continue;
+    v := c.Tag.Value;
+    if IsNan(v) then Continue;
+    c.AddPoint(t, v);
+  end;
 end;
 
 procedure THMITrendViewer.UpdateLive;
 var
   i, n: Integer;
-  c: THMITrendCurve;
   t: TDateTime;
-  v: Double;
 begin
-  // 1) 采集：每个 tick 都读一次 tag，把 (当前时间, 数值) 追加到集合。
+  // 1) 采集：每个 tick 都读一次 tag，把 (当前时间, 数值) 追加到采集集合。
   //    这里**不做 MaxPoints 裁剪**。X 轴 Range 只在刷新时刻更新，
   //    如果每个 tick 就按 MaxPoints 淘汰最旧的点，两次刷新之间集合左端
   //    会不断前移、而 Range.Min 还停在旧位置，图表左边就会出现一段
   //    没有数据的空档（空档随时间变宽，刷新时才跳回去）。
   //    裁剪统一放到刷新时刻做，保证 Range.Min 对应的点始终留在集合里。
+  CollectLivePoints;
   t := Now;
-  for i := 0 to FCurves.Count - 1 do
-  begin
-    c := FCurves.Items[i];
-    if not Assigned(c.Tag) then Continue;
-    v := c.Tag.Value;
-    if IsNan(v) then Continue;
-    c.AddPoint(t, v);
-  end;
 
   // 2) 刷新：按"采集点数"判断是否到达刷新周期（每 FRefreshTicks 个点刷新
   //    一次），而不是用绝对时刻比较——TTimer 偶尔早到几毫秒会让
@@ -1365,11 +1500,13 @@ begin
   for i := 0 to FCurves.Count - 1 do
   begin
     c := FCurves.Items[i];
-    c.ClearPoints;
+    // 只动历史集合：采集集合（在线数据）完全不受影响，切回在线立刻可用。
+    c.ClearHistPoints;
+    c.SetDisplayMode(True);
     if FArchive.QueryRaw(c.TagName, FHistoryStart, FHistoryEnd, times, values) then
       for j := 0 to High(times) do
       begin
-        c.AddPoint(times[j], values[j]);
+        c.AddHistPoint(times[j], values[j]);
         if (not hasData) or (times[j] < minT) then minT := times[j];
         if (not hasData) or (times[j] > maxT) then maxT := times[j];
         hasData := True;
@@ -1424,6 +1561,16 @@ begin
   end
   else
     UpdateHistory;
+end;
+
+{ 历史模式下定时裁剪采集集合：长期停在历史时它会一直增长，
+  按 MaxPoints 循环覆盖即可，保留最近的数据供切回在线使用。 }
+procedure THMITrendViewer.TrimLiveCollections;
+var
+  i: Integer;
+begin
+  for i := 0 to FCurves.Count - 1 do
+    TrimCurveToMaxPoints(FCurves.Items[i], FMaxPoints);
 end;
 
 function THMITrendViewer.CurveByTagName(const AName: string): THMITrendCurve;
@@ -1573,8 +1720,12 @@ begin
     FHistoryStartPicker.DateTime := AStartTime;
     FHistoryEndPicker.DateTime := AEndTime;
   end;
-  FMode := tmHistory;
-  FUpdateTimer.Enabled := False;
+  // 走 SetMode 而不是直接写 FMode：SetMode 会切换显示源到历史集合，
+  // 直接赋值会让图表仍绑在采集集合上，查询结果看不见。
+  if FMode <> tmHistory then
+    Mode := tmHistory;
+  // 采集定时器在历史模式下照常运行（只累积不重绘），切回在线即可接上。
+  FUpdateTimer.Enabled := True;
   UpdateHistory;
 end;
 
@@ -1816,7 +1967,8 @@ begin
   for i := 0 to FCurves.Count - 1 do
   begin
     c := FCurves.Items[i];
-    src := c.Source;
+    // 导出"当前图上的"数据：在线取采集集合，历史取快照/查询集合。
+    src := c.DisplaySource;
     if not Assigned(src) then Continue;
     SetLength(curveTimes[i], src.Count);
     SetLength(curveVals[i], src.Count);
