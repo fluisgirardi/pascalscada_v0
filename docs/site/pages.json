@@ -379,6 +379,24 @@
         "parent": 1341,
         "after": "services-protocol-drivers"
       }
+    },
+    {
+      "slug": "privacy-policy",
+      "id": 1350,
+      "title": {
+        "en": "Privacy policy",
+        "pb": "Política de privacidade"
+      },
+      "menu_item": null
+    },
+    {
+      "slug": "terms-of-service",
+      "id": 1351,
+      "title": {
+        "en": "Terms of service",
+        "pb": "Termos de serviço"
+      },
+      "menu_item": null
     }
   ],
   "menu_parents": {
