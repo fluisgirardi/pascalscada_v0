@@ -6,9 +6,9 @@ Uma aplicação de supervisão desenvolvida com PascalSCADA e Lazarus, do levant
 
 | Recurso | O que inclui |
 |---|---|
-| Telas de operação | Sinóticos do processo, animações, comandos, gráficos de tendência; tela cheia em IHMs e painéis touch, com [teclado virtual](/pb/keyboard-manager/). |
-| Alarmes e eventos | Alarmes por limite ou por bit, reconhecimento, histórico e [registro de eventos](/pb/event-and-alarm-loggers/). |
-| Receitas | Biblioteca de receitas com envio e leitura do CLP ([controles de receita](/pb/hmi-recipe-controls/)). |
+| Telas de operação | Sinóticos do processo, animações, comandos, gráficos de tendência; tela cheia em IHMs e painéis touch, com teclado virtual. |
+| Alarmes e eventos | Alarmes por limite ou por bit, reconhecimento, histórico e registro de eventos. |
+| Receitas | Biblioteca de receitas com envio e leitura do CLP. |
 | Histórico e relatórios | Gravação em banco de dados (PostgreSQL, MySQL/MariaDB, Firebird, SQLite...) e relatórios por período, turno ou lote. |
 | Usuários e segurança | Login, níveis de acesso por tela e por comando, registro de quem fez o quê ([sistema de segurança](/pb/security-system/)). |
 | Comunicação | Os [drivers do PascalSCADA](/pb/services-protocol-drivers/) e, se preciso, um driver novo. |

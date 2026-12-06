@@ -6,9 +6,9 @@ A supervisory application built with PascalSCADA and Lazarus, from the requireme
 
 | Feature | What it includes |
 |---|---|
-| Operator screens | Process overviews, animations, commands, trend charts; full screen on panel PCs and touch screens, with an [on-screen keyboard](/keyboard-manager/). |
-| Alarms and events | Limit or bit alarms, acknowledgement, history and [event logging](/event-and-alarm-loggers/). |
-| Recipes | A recipe library with download to and upload from the PLC ([recipe controls](/hmi-recipe-controls/)). |
+| Operator screens | Process overviews, animations, commands, trend charts; full screen on panel PCs and touch screens, with an on-screen keyboard. |
+| Alarms and events | Limit or bit alarms, acknowledgement, history and event logging. |
+| Recipes | A recipe library with download to and upload from the PLC. |
 | History and reports | Recording to a database (PostgreSQL, MySQL/MariaDB, Firebird, SQLite...) and reports by period, shift or batch. |
 | Users and security | Login, access levels per screen and per command, a record of who did what ([security system](/security-system/)). |
 | Communication | The [PascalSCADA drivers](/services-protocol-drivers/) and, if needed, a new one. |
