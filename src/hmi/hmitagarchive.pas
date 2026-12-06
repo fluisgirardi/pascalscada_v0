@@ -465,7 +465,7 @@ end;
 function THMITagArchive.QueryRaw(const ATagName: string;
   AStartTime, AEndTime: TDateTime; out ATimes, AValues: TDoubleArray): Boolean;
 var
-  i, n: Integer;
+  n: Integer;
 begin
   Result := False;
   SetLength(ATimes, 0);
@@ -479,14 +479,23 @@ begin
     FQuery.ParamByName('tn').AsString := ATagName;
     FQuery.ParamByName('t0').AsFloat := AStartTime;
     FQuery.ParamByName('t1').AsFloat := AEndTime;
+    // TSQLQuery 默认 PacketRecords=10，刚 Open 时 RecordCount 只报告
+    // 当前数据包里的 10 条。若用它预分配数组并在循环里以 Length 为界，
+    // 查询一整段只会拿到开头 10 条 —— 表现为「查询结果与所选时间段对不上」。
+    // 这里一次性取回全部记录，并且下面仍用动态扩容兜底，不依赖 RecordCount。
+    FQuery.PacketRecords := -1;
     FQuery.Open;
     try
       n := 0;
-      SetLength(ATimes, FQuery.RecordCount);
-      SetLength(AValues, FQuery.RecordCount);
+      SetLength(ATimes, 64);
+      SetLength(AValues, 64);
       while not FQuery.EOF do
       begin
-        if n >= Length(ATimes) then Break;
+        if n >= Length(ATimes) then
+        begin
+          SetLength(ATimes, Length(ATimes) * 2);
+          SetLength(AValues, Length(AValues) * 2);
+        end;
         ATimes[n] := FQuery.FieldByName('ts').AsFloat;
         AValues[n] := FQuery.FieldByName('value').AsFloat;
         Inc(n);

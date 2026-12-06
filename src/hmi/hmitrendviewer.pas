@@ -93,6 +93,9 @@ type
     procedure SnapshotLiveToHist;
     procedure ClearHistPoints;
     procedure AddHistPoint(ATime: TDateTime; AValue: Double);
+    // 批量填充历史集合时抑制每条 Add 的 Notify，避免逐点通知引发重绘。
+    procedure BeginHistUpdate;
+    procedure EndHistUpdate;
     function DisplaySource: TListChartSource;
     property Source: TListChartSource read FSource;
     property HistSource: TListChartSource read FHistSource;
@@ -160,12 +163,15 @@ type
     FRefreshTicks: Integer;
     FTickCount: Integer;
     FMaxPoints: Integer;
+    FMaxHistoryPoints: Integer;  // 历史查询最多画多少点（0=不限制），防长时间段卡死
     FHistoryStart: TDateTime;
     FHistoryEnd: TDateTime;
     FSampleInterval: LongWord;
     FShowToolbar: Boolean;
     FShowLegend: Boolean;
     FTimeFormat: string;
+    FShowDateMark: Boolean;   // 时间刻度下方是否再显示一行年-月-日
+    FDateMarkFormat: string;  // 日期行的 FormatDateTime 格式串
     FUpdateTimer: TTimer;
     FStatusLabel: TLabel;
     FConfigFile: string;
@@ -185,10 +191,13 @@ type
     procedure SetMode(AValue: THMITrendMode);
     procedure SetTimeRange(AValue: Integer);
     procedure SetMaxPoints(AValue: Integer);
+    procedure SetMaxHistoryPoints(AValue: Integer);
     procedure SetSampleInterval(AValue: LongWord);
     procedure SetShowToolbar(AValue: Boolean);
     procedure SetShowLegend(AValue: Boolean);
     procedure SetTimeFormat(const AValue: string);
+    procedure SetShowDateMark(AValue: Boolean);
+    procedure SetDateMarkFormat(const AValue: string);
     procedure SetCurves(AValue: THMITrendCurves);
     procedure SetAxisMin(AValue: Double);
     procedure SetAxisMax(AValue: Double);
@@ -199,6 +208,11 @@ type
     procedure TimerElapsed(Sender: TObject);
     procedure BuildToolImages;
     procedure BuildToolbar;
+    procedure DecimateHistory(const ATimes, AValues: TDoubleArray;
+      AMaxPoints: Integer; out AOutTimes, AOutValues: TDoubleArray);
+    // 虚线/点线等非实线笔在 Windows GDI 下绘制成本随段数急剧上升，
+    // 数千段虚线会让主线程长时间无响应。按笔样式给出安全点数上限。
+    function EffectiveHistoryPoints(ACurve: THMITrendCurve): Integer;
     procedure UpdateLive;
     procedure CollectLivePoints;
     procedure TrimLiveCollections;
@@ -251,6 +265,10 @@ type
     property TimeRange: Integer read FTimeRange write SetTimeRange default 5000;
     // 每条曲线的数据集合最多保留多少条记录，超出时丢弃最早的（循环覆盖）。
     property MaxPoints: Integer read FMaxPoints write SetMaxPoints default 3000;
+    // 历史查询点数上限：查几天可能返回几万条，全塞进图表会让绘制卡死。
+    // 默认 3000，超出时按桶保留每段的极值（峰谷不丢）；0 表示不限制。
+    property MaxHistoryPoints: Integer read FMaxHistoryPoints
+      write SetMaxHistoryPoints default 3000;
     property HistoryStart: TDateTime read FHistoryStart write FHistoryStart;
     property HistoryEnd: TDateTime read FHistoryEnd write FHistoryEnd;
     property SampleInterval: LongWord read FSampleInterval write SetSampleInterval default 1000;
@@ -260,6 +278,11 @@ type
       write SetShowHistoryBar default True;
     property ShowLegend: Boolean read FShowLegend write SetShowLegend default True;
     property TimeFormat: string read FTimeFormat write SetTimeFormat;
+    // 时间轴刻度下再显示一行年份+月日，跨天查看时不用猜是哪一天。
+    // TAChart 的标签绘制本身就支持换行：第一行时间、第二行日期，
+    // 两行共用同一个刻度位置，标签高度由 TAChart 自动计算。
+    property ShowDateMark: Boolean read FShowDateMark write SetShowDateMark default True;
+    property DateMarkFormat: string read FDateMarkFormat write SetDateMarkFormat;
     property ConfigFile: string read FConfigFile write FConfigFile;
     // 勾上后窗体加载时自动从 INI 读取曲线配置（组态窗口里「保存配置」写的那份）。
     // 这样运行时连一行 AddTag 代码都不用写；INI 不存在时保持 lfm 里的曲线。
@@ -381,6 +404,16 @@ end;
 procedure THMITrendCurve.AddHistPoint(ATime: TDateTime; AValue: Double);
 begin
   if Assigned(FHistSource) then FHistSource.Add(ATime, AValue);
+end;
+
+procedure THMITrendCurve.BeginHistUpdate;
+begin
+  if Assigned(FHistSource) then FHistSource.BeginUpdate;
+end;
+
+procedure THMITrendCurve.EndHistUpdate;
+begin
+  if Assigned(FHistSource) then FHistSource.EndUpdate;
 end;
 
 procedure THMITrendCurve.SnapshotLiveToHist;
@@ -584,12 +617,15 @@ begin
   FMode := tmLive;
   FTimeRange := 5000;       // 图表刷新周期：默认 5000 毫秒（5 秒）重绘一次
   FMaxPoints := 3000;       // 每条曲线集合最多保留 3000 条记录
+  FMaxHistoryPoints := 3000; // 历史查询绘制上限，防长时间段卡死
   FSampleInterval := 1000;
   UpdateRefreshTicks;       // 刷新周期换算成"每采集几个点刷新一次"
   FTickCount := 0;
   FShowToolbar := True;
   FShowLegend := True;
   FTimeFormat := 'hh:nn:ss';
+  FShowDateMark := True;
+  FDateMarkFormat := 'yyyy-mm-dd';
   FAutoAxis := True;
   // 固定 Y 轴时使用的默认上下限。必须给一个合法区间：若两个字段都留 0，
   // 用户只把 AutoAxis 设为 False 而不填上下限，TAChart 会把 Min=Max=0 的
@@ -1045,6 +1081,15 @@ begin
   if Assigned(FChart) then FChart.Invalidate;
 end;
 
+procedure THMITrendViewer.SetMaxHistoryPoints(AValue: Integer);
+begin
+  if AValue < 0 then AValue := 0;
+  if FMaxHistoryPoints = AValue then Exit;
+  FMaxHistoryPoints := AValue;
+  // 当前正在看历史时按新上限重新查询，立即看到效果。
+  if (FMode = tmHistory) and Assigned(FArchive) then UpdateHistory;
+end;
+
 procedure THMITrendViewer.SetSampleInterval(AValue: LongWord);
 begin
   if AValue = 0 then AValue := 1;
@@ -1092,6 +1137,20 @@ begin
   if FTimeFormat = AValue then Exit;
   FTimeFormat := AValue;
   // 标签文字在 OnGetMarkText 里按 FTimeFormat 生成，这里只需重画。
+  FChart.Invalidate;
+end;
+
+procedure THMITrendViewer.SetShowDateMark(AValue: Boolean);
+begin
+  if FShowDateMark = AValue then Exit;
+  FShowDateMark := AValue;
+  FChart.Invalidate;
+end;
+
+procedure THMITrendViewer.SetDateMarkFormat(const AValue: string);
+begin
+  if FDateMarkFormat = AValue then Exit;
+  FDateMarkFormat := AValue;
   FChart.Invalidate;
 end;
 
@@ -1477,11 +1536,86 @@ begin
     [FCurves.Count, FSampleInterval, FTimeRange, n, FMaxPoints]);
 end;
 
+{ 把长时间段查出的海量点抽稀到上限以内。
+  按时间等分成若干桶，每桶只保留数值最小和最大的两个点：这样峰谷不丢，
+  曲线形状与原始趋势一致，而点数从几万降到几千，绘制不再卡死。
+  输入本身按时间升序（QueryRaw 的 ORDER BY ts），所以输出也是升序。 }
+function THMITrendViewer.EffectiveHistoryPoints(ACurve: THMITrendCurve): Integer;
+const
+  // Windows GDI 画虚线段是超线性的：实测 2500 段 psDash 会卡死主线程数十秒，
+  // 而实线 3000 点瞬间完成。非实线笔统一压到 500 点以内。
+  DASHED_SAFE_POINTS = 500;
+begin
+  Result := FMaxHistoryPoints;
+  if (Result <= 0) then Exit;  // 用户显式不限制
+  if ACurve.LineStyle <> psSolid then
+    Result := Min(Result, DASHED_SAFE_POINTS);
+end;
+
+procedure THMITrendViewer.DecimateHistory(const ATimes, AValues: TDoubleArray;
+  AMaxPoints: Integer; out AOutTimes, AOutValues: TDoubleArray);
+var
+  n, maxPts, buckets, b, i, first, last, imin, imax, k: Integer;
+begin
+  n := Length(ATimes);
+  maxPts := AMaxPoints;
+  if (maxPts <= 0) or (n <= maxPts) then
+  begin
+    AOutTimes := ATimes;
+    AOutValues := AValues;
+    Exit;
+  end;
+  buckets := maxPts div 2;
+  if buckets < 1 then buckets := 1;
+  SetLength(AOutTimes, maxPts);
+  SetLength(AOutValues, maxPts);
+  k := 0;
+  for b := 0 to buckets - 1 do
+  begin
+    first := (b * n) div buckets;
+    last := ((b + 1) * n) div buckets - 1;
+    if last >= n then last := n - 1;
+    if first > last then Continue;
+    imin := first;
+    imax := first;
+    for i := first + 1 to last do
+    begin
+      if AValues[i] < AValues[imin] then imin := i;
+      if AValues[i] > AValues[imax] then imax := i;
+    end;
+    // 按原始时间顺序输出极值点，保证 X 单调。
+    if imin <= imax then
+    begin
+      if (k < maxPts) and (imin <> imax) then
+      begin
+        AOutTimes[k] := ATimes[imin]; AOutValues[k] := AValues[imin]; Inc(k);
+      end;
+      if k < maxPts then
+      begin
+        AOutTimes[k] := ATimes[imax]; AOutValues[k] := AValues[imax]; Inc(k);
+      end;
+    end
+    else
+    begin
+      if k < maxPts then
+      begin
+        AOutTimes[k] := ATimes[imax]; AOutValues[k] := AValues[imax]; Inc(k);
+      end;
+      if (k < maxPts) and (imin <> imax) then
+      begin
+        AOutTimes[k] := ATimes[imin]; AOutValues[k] := AValues[imin]; Inc(k);
+      end;
+    end;
+  end;
+  SetLength(AOutTimes, k);
+  SetLength(AOutValues, k);
+end;
+
 procedure THMITrendViewer.UpdateHistory;
 var
   i, j: Integer;
   c: THMITrendCurve;
-  times, values: TDoubleArray;
+  times, values, drawTimes, drawValues: TDoubleArray;
   minT, maxT: Double;
   hasData: Boolean;
   ext: TDoubleRect;
@@ -1504,13 +1638,22 @@ begin
     c.ClearHistPoints;
     c.SetDisplayMode(True);
     if FArchive.QueryRaw(c.TagName, FHistoryStart, FHistoryEnd, times, values) then
-      for j := 0 to High(times) do
-      begin
-        c.AddHistPoint(times[j], values[j]);
-        if (not hasData) or (times[j] < minT) then minT := times[j];
-        if (not hasData) or (times[j] > maxT) then maxT := times[j];
-        hasData := True;
+    begin
+      // 长时间段可能返回几万条：抽稀到上限内再画，且批量填充避免逐条 Notify。
+      DecimateHistory(times, values, EffectiveHistoryPoints(c), drawTimes, drawValues);
+      c.BeginHistUpdate;
+      try
+        for j := 0 to High(drawTimes) do
+        begin
+          c.AddHistPoint(drawTimes[j], drawValues[j]);
+          if (not hasData) or (drawTimes[j] < minT) then minT := drawTimes[j];
+          if (not hasData) or (drawTimes[j] > maxT) then maxT := drawTimes[j];
+          hasData := True;
+        end;
+      finally
+        c.EndHistUpdate;
       end;
+    end;
   end;
 
   // 历史曲线的 X 轴按"实际查到的记录"缩放，而不是强用查询区间：
@@ -1745,8 +1888,13 @@ procedure THMITrendViewer.GetMarkText(Sender: TObject; var AText: String;
 begin
   // X 轴刻度值是 TDateTime 浮点，用日期格式串转成时间文字。
   // 只处理时间轴（Sender 为 BottomAxis），其它轴沿用默认。
-  if Sender = FChart.BottomAxis then
-    AText := FormatDateTime(FTimeFormat, AMark);
+  if Sender <> FChart.BottomAxis then Exit;
+  AText := FormatDateTime(FTimeFormat, AMark);
+  // 时间刻度下方再显示一行年份+月日。TAChart 的标签绘制原生支持换行：
+  // TextExtent 会把多行高度算进去，绘制时按行依次输出，第一行在上、第二行在下，
+  // 所以此处把时间放第一行、日期放第二行即可，无需自定义绘制或额外组件。
+  if FShowDateMark then
+    AText := AText + LineEnding + FormatDateTime(FDateMarkFormat, AMark);
 end;
 
 procedure THMITrendViewer.ShowConfigDialog;
