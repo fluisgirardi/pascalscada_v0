@@ -128,6 +128,17 @@ type
     procedure TheHashesOfTheDBsMatchThePLC;
   end;
 
+  { TTestLiveUdtNames }
+
+  //Where the name of the UDT of a variable can come from: the TypeRid the browse gives Motor_One and
+  //Motors (both "UDT_TestMotor") against (A) the interface description of the DB (attribute 2544, a
+  //compressed XML), (B) the objects of the PLC program tree and (C) the attributes of the type object
+  //itself. Prints what it finds; the raw replies go to S7PLUS_DUMPDIR (default: the temp dir).
+  TTestLiveUdtNames = class(TLiveCase)
+  published
+    procedure WhereTheUdtNameComesFrom;
+  end;
+
   { TTestLiveReconnect }
 
   TTestLiveReconnect = class(TLiveCase)
@@ -1683,6 +1694,204 @@ begin
   AssertEquals('restored', 103, BEValue(B, true));
 end;
 
+//--- TTestLiveUdtNames ----------------------------------------------------------------------
+
+procedure TTestLiveUdtNames.WhereTheUdtNameComesFrom;
+const
+  MaxDBs   = 30;  //DBs browsed looking for structured members
+  MaxTypes = 30;  //distinct types examined
+  MaxDumps = 3;   //DBs whose attribute 2544 is dumped
+var
+  Dir:String;
+  Report:TStringList;
+
+  procedure Dump(const AFile:String; const B:TBytes);
+  var
+    F:TFileStream;
+  begin
+    F := TFileStream.Create(IncludeTrailingPathDelimiter(Dir)+AFile, fmCreate);
+    try
+      if Length(B)>0 then F.WriteBuffer(B[0], Length(B));
+    finally
+      F.Free;
+    end;
+    Report.Add(Format('  dump: %s (%d bytes)', [IncludeTrailingPathDelimiter(Dir)+AFile, Length(B)]));
+  end;
+
+  //the zlib streams in B: "78 xx" with a valid header; the preset-dictionary ones with their Adler-32
+  procedure ListZlib(const B:TBytes);
+  var
+    i:Integer;
+    Adler:Cardinal;
+  begin
+    for i:=0 to Length(B)-6 do
+      if (B[i]=$78) and ((((B[i] shl 8) or B[i+1]) mod 31)=0) then begin
+        if (B[i+1] and $20)<>0 then begin
+          Adler := (Cardinal(B[i+2]) shl 24) or (Cardinal(B[i+3]) shl 16) or (Cardinal(B[i+4]) shl 8) or B[i+5];
+          Report.Add(Format('  zlib at %d, preset dictionary %.8x', [i, Int64(Adler)]));
+        end else
+          Report.Add(Format('  zlib at %d, no dictionary', [i]));
+      end;
+  end;
+
+  function Txt(const V:TS7PlusAttrValue):String;
+  begin
+    if V.Kind=akText then Result := '"'+TEncoding.UTF8.GetString(V.Bytes)+'"'
+    else Result := Copy(S7PlusHex(V.Bytes), 1, 48);
+  end;
+
+var
+  Number, i, j, k, Dumps:Integer;
+  Vars:TS7PlusVarInfoArray;
+  One, Arr:TS7PlusVarInfo;
+  Objs:TS7PlusProgramObjectArray;
+  Ids:TCardinalDynArray;
+  V:TS7PlusAttrValues;
+  Classes_:TStringList;
+  Types:array of record
+    Rid:Cardinal;
+    Example:String;
+    TypeName:String;
+  end;
+  Named:Integer;
+  DbsWithStructs:array of Integer;
+  Known, Found:Boolean;
+begin
+  Dir := GetEnvironmentVariable('S7PLUS_DUMPDIR');
+  if Dir='' then Dir := GetTempDir(false);
+  Report := TStringList.Create;
+  Classes_ := TStringList.Create;
+  try
+    SetLength(Types, 0);
+    SetLength(DbsWithStructs, 0);
+    //the structured members (TypeRid<>0, not the DB itself) of the DBs of the PLC
+    for i:=0 to Min(High(GBlocks), MaxDBs-1) do begin
+      Vars := DbVars(GBlocks[i].Name, Number);
+      Found := false;
+      for j:=0 to High(Vars) do begin
+        if (Vars[j].TypeRid=0) or (Pos('.', Vars[j].Name)=0) then continue;
+        Found := true;
+        Known := false;
+        for k:=0 to High(Types) do
+          if Types[k].Rid=Vars[j].TypeRid then Known := true;
+        if (not Known) and (Length(Types)<MaxTypes) then begin
+          SetLength(Types, Length(Types)+1);
+          Types[High(Types)].Rid := Vars[j].TypeRid;
+          Types[High(Types)].Example := GBlocks[i].Name+' / '+Vars[j].Name;
+          Types[High(Types)].TypeName := Vars[j].TypeName;
+        end;
+      end;
+      if Found then begin
+        SetLength(DbsWithStructs, Length(DbsWithStructs)+1);
+        DbsWithStructs[High(DbsWithStructs)] := i;
+      end;
+    end;
+    Report.Add(Format('%d DBs, %d with structured members; types examined:', [Length(GBlocks), Length(DbsWithStructs)]));
+    Named := 0;
+    for k:=0 to High(Types) do begin
+      Report.Add(Format('  $%.8x  e.g. %s  TypeName "%s"', [Int64(Types[k].Rid), Types[k].Example, Types[k].TypeName]));
+      if Types[k].TypeName<>'' then Inc(Named);
+      //the browse names exactly the UDTs ($9100..) and FB instances ($9300..)
+      AssertEquals('named iff a UDT/FB: '+Types[k].Example, S7PlusTypeObjectRid(Types[k].Rid)<>0, Types[k].TypeName<>'');
+    end;
+
+    //the test DB, when the PLC has it: a UDT and an array of the same UDT share the type
+    if VarOf('TestDB_Opt', 'Motor_One', One, Number) and VarOf('TestDB_Opt', 'Motors', Arr, Number) then begin
+      Report.Add(Format('TestDB_Opt: Motor_One $%.8x, Motors $%.8x', [Int64(One.TypeRid), Int64(Arr.TypeRid)]));
+      AssertEquals('the UDT by name', 'UDT_TestMotor', One.TypeName);
+      AssertEquals('the array of it too', 'UDT_TestMotor', Arr.TypeName);
+      AssertTrue('the UDT member has a type', One.TypeRid<>0);
+      AssertEquals('an array of the same UDT has the same type', One.TypeRid, Arr.TypeRid);
+    end;
+
+    //(A) the interface description of the DBs
+    Report.Add('(A) attribute 2544 of the DBs:');
+    Dumps := 0;
+    for i:=0 to High(DbsWithStructs) do begin
+      if Dumps>=MaxDumps then break;
+      with GBlocks[DbsWithStructs[i]] do begin
+        Report.Add(Format(' %s (DB%d):', [Name, Number]));
+        if GDriver.ReadObjectAttributes(S7PlusIds_DBAccessAreaBase+Number, [S7PlusAttr_InterfaceDesc], V)=ioOk then begin
+          if (Length(V)>0) and V[0].Found then begin
+            ListZlib(V[0].Bytes);
+            Dump(Format('s7plus_db%d_2544.bin', [Number]), V[0].Bytes);
+            Inc(Dumps);
+          end else
+            Report.Add('  absent');
+        end else
+          Report.Add('  request failed');
+      end;
+    end;
+
+    //(B) the program tree
+    Report.Add('(B) program objects:');
+    if GDriver.ListProgramObjects(Objs)=ioOk then begin
+      Classes_.Sorted := true;
+      Classes_.Duplicates := dupIgnore;
+      for i:=0 to High(Objs) do
+        Classes_.Add(Format('%d', [Objs[i].ClassId]));
+      Report.Add(Format('  %d objects, classes: %s', [Length(Objs), Classes_.CommaText]));
+      for k:=0 to High(Types) do begin
+        Found := false;
+        for i:=0 to High(Objs) do
+          if Objs[i].Rid=Types[k].Rid then begin
+            Report.Add(Format('  $%.8x -> class %d name "%s"', [Int64(Types[k].Rid), Objs[i].ClassId, Objs[i].Name]));
+            Found := true;
+          end;
+        //measured on a PLC (2026-12-07, against the DB interface XML): a UDT type $9100nnnn is the
+        //program object $89FDnnnn (class 3932), an FB instance type $9300nnnn the FB $8A12nnnn (class
+        //2578); $9101.., $9301.. are anonymous structs inside them, $02.. system types (no object)
+        for i:=0 to High(Objs) do
+          if (((Types[k].Rid shr 16)=$9100) and (Objs[i].Rid=($89FD0000 or (Types[k].Rid and $FFFF)))) or
+             (((Types[k].Rid shr 16)=$9300) and (Objs[i].Rid=($8A120000 or (Types[k].Rid and $FFFF)))) then
+            Report.Add(Format('  $%.8x -> object $%.8x class %d name "%s"',
+                              [Int64(Types[k].Rid), Int64(Objs[i].Rid), Objs[i].ClassId, Objs[i].Name]));
+      end;
+      j := 0;
+      for i:=0 to High(Objs) do
+        if Objs[i].ClassId=3932 then Inc(j);
+      Report.Add(Format('  class 3932 objects: %d', [j]));
+      //the objects that are neither DBs nor nameless, in the same RID space as the types
+      j := 0;
+      for i:=0 to High(Objs) do
+        if (Objs[i].ClassId<>S7PlusIds_DBClassRID) and (Objs[i].Name<>'') and (j<40) and
+           ((Length(Types)=0) or ((Objs[i].Rid shr 24)=(Types[0].Rid shr 24))) then begin
+          Report.Add(Format('  same space: $%.8x class %d "%s"', [Int64(Objs[i].Rid), Objs[i].ClassId, Objs[i].Name]));
+          Inc(j);
+        end;
+      //and a sample of every other named non-DB object
+      j := 0;
+      for i:=0 to High(Objs) do
+        if (Objs[i].ClassId<>S7PlusIds_DBClassRID) and (Objs[i].Name<>'') and (j<25) then begin
+          Report.Add(Format('  named: $%.8x class %d "%s"', [Int64(Objs[i].Rid), Objs[i].ClassId, Objs[i].Name]));
+          Inc(j);
+        end;
+    end else
+      Report.Add('  request failed');
+
+    //(C) the type objects themselves
+    for k:=0 to Min(High(Types), 3) do begin
+      Report.Add(Format('(C) attributes of $%.8x:', [Int64(Types[k].Rid)]));
+      if GDriver.ReadObjectAllAttributes(Types[k].Rid, Ids, V)=ioOk then begin
+        for i:=0 to High(V) do
+          Report.Add(Format('  %d: %s', [Ids[i], Txt(V[i])]));
+      end else
+        Report.Add('  request failed');
+      if GDriver.ReadObjectAttributes(Types[k].Rid, [S7PlusIds_ObjectVariableTypeName], V)=ioOk then begin
+        if (Length(V)>0) and V[0].Found then Report.Add('  233 asked: '+Txt(V[0]))
+        else Report.Add('  233 asked: absent');
+      end else
+        Report.Add('  233 asked: request failed');
+    end;
+
+    WriteLn(LineEnding, Report.Text);
+    AssertTrue('the PLC has a structured member somewhere', Length(Types)>0);
+  finally
+    Classes_.Free;
+    Report.Free;
+  end;
+end;
+
 //--- TTestLiveReconnect --------------------------------------------------------------------
 
 procedure TTestLiveReconnect.TheTagsComeBackAfterThePortIsClosedAndOpened;
@@ -1881,6 +2090,7 @@ initialization
   RegisterTest(TTestLiveWrites);
   RegisterTest(TTestLiveTags);
   RegisterTest(TTestLiveBlockHash);
+  RegisterTest(TTestLiveUdtNames);
   RegisterTest(TTestLiveReconnect);
   RegisterTest(TTestLiveReadSomethingAlways);
   RegisterTest(TTestLiveZZRestore);

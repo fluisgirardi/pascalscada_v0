@@ -82,6 +82,10 @@ type
     procedure NoObjectOrNoAttributeGivesNothing;
     procedure AnA1ByteInThePreambleIsNotTakenForAnObject;
     procedure AnA1ByteInThePreambleDoesNotHideTheTypeInfoContainer;
+    procedure TheTypeRidPointsToTheStructureType;
+    procedure ProgramObjectsOfEveryClassAreKept;
+    procedure OnlyUdtAndFBTypesHaveAProgramObject;
+    procedure TypeNamesAreFoundByTheirTypeRid;
   end;
 
 implementation
@@ -702,6 +706,163 @@ begin
   Reply := BytesCat(BytesOf('00 00 00 02 19 A1 13'), Outer);
   AssertTrue('the container is found past the false start', ExtractS7PlusTypeInfoObjects(Reply, Objs));
   //(without the later candidates it was "not found", and the driver cached an empty catalogue)
+end;
+
+procedure TTestS7PlusTypeInfo.TheTypeRidPointsToTheStructureType;
+const
+  DbType  = $8A110004;
+  UdtType = $91000001;
+var
+  Root, One, Arr, Elem:TS7PlusNode;
+  Flat:TS7PlusVarInfoArray;
+
+  function Scalar(const AName:String):TS7PlusNode;
+  begin
+    FillChar(Result, SizeOf(Result), 0);
+    Result.NodeType := ntVar;
+    Result.Name := AName;
+    Result.SoftDataType := SDT_DINT;
+    Result.HasVte := true;
+  end;
+
+  function RidOf(const AName:String):Int64;
+  var
+    k:Integer;
+  begin
+    Result := -1;
+    for k:=0 to High(Flat) do
+      if Flat[k].Name=AName then Result := Flat[k].TypeRid;
+  end;
+begin
+  //DB4 { Motor_One : "UDT"; Motors : Array[0..0] of "UDT"; Plain : DInt }
+  FillChar(Root, SizeOf(Root), 0);
+  Root.NodeType := ntRoot;
+  Root.Name := 'DB4';
+  Root.RelationId := DbType;
+
+  One := Scalar('Motor_One');
+  One.SoftDataType := SDT_STRUCT;
+  One.Vte.OffsetInfo.HasRelation := true;
+  One.Vte.OffsetInfo.RelationId := UdtType;
+  SetLength(One.Children, 1);
+  One.Children[0] := Scalar('Total');
+
+  Arr := Scalar('Motors');
+  Arr.SoftDataType := SDT_STRUCT;
+  Arr.Vte.OffsetInfo.Is1Dim := true;
+  Arr.Vte.OffsetInfo.HasRelation := true;
+  Arr.Vte.OffsetInfo.RelationId := UdtType;
+  FillChar(Elem, SizeOf(Elem), 0);
+  Elem.NodeType := ntStructArray;
+  Elem.Name := '[0]';
+  Elem.SoftDataType := SDT_STRUCT;
+  Elem.RelationId := UdtType;
+  Elem.HasVte := true;
+  Elem.Vte := Arr.Vte;
+  SetLength(Elem.Children, 1);
+  Elem.Children[0] := Scalar('Total');
+  SetLength(Arr.Children, 1);
+  Arr.Children[0] := Elem;
+
+  SetLength(Root.Children, 3);
+  Root.Children[0] := One;
+  Root.Children[1] := Arr;
+  Root.Children[2] := Scalar('Plain');
+
+  Flat := S7PlusBuildFlatList(TS7PlusNodeArray.Create(Root));
+  AssertEquals('the DB: its own type', DbType, RidOf('DB4'));
+  AssertEquals('a UDT member', UdtType, RidOf('DB4.Motor_One'));
+  AssertEquals('an array of UDTs: the type of an element', UdtType, RidOf('DB4.Motors'));
+  AssertEquals('an element of it', UdtType, RidOf('DB4.Motors[0]'));
+  AssertEquals('a scalar inside the UDT', 0, RidOf('DB4.Motor_One.Total'));
+  AssertEquals('a scalar inside an element', 0, RidOf('DB4.Motors[0].Total'));
+  AssertEquals('a top level scalar', 0, RidOf('DB4.Plain'));
+end;
+
+procedure TTestS7PlusTypeInfo.ProgramObjectsOfEveryClassAreKept;
+var
+  Name:TS7PlusPObjectAttributeArray;
+  Db, Udt, Reply:TBytes;
+  Objs:TS7PlusProgramObjectArray;
+  Blocks:TS7PlusDataBlockInfoArray;
+begin
+  SetLength(Name, 1);
+  Name[0].AttrId := S7PlusIds_ObjectVariableTypeName;
+  Name[0].Value := EncodeValuePWString('TestDB_Opt');
+  Db := EncodePObject($8A0E0004, S7PlusIds_DBClassRID, 0, 0, Name);
+  Name[0].Value := EncodeValuePWString('UDT_TestMotor');
+  Udt := EncodePObject($91000001, 1234, 0, 0, Name);
+  //the ReturnValue, then the program object holding both
+  Reply := BytesCat(BytesOf('00 A1 00 00 00 03 93 58 00 00'), BytesCat(BytesCat(Db, Udt), BytesOf('A2')));
+
+  Objs := S7PlusParseExploreProgramObjects(Reply);
+  AssertEquals('the two blocks and the program', 3, Length(Objs));
+  AssertEquals('the DB', 'TestDB_Opt', Objs[0].Name);
+  AssertEquals('the UDT', 'UDT_TestMotor', Objs[1].Name);
+  AssertEquals('its RID', $91000001, Objs[1].Rid);
+  AssertEquals('its class', 1234, Objs[1].ClassId);
+  AssertEquals('the program, with no name', 3, Objs[2].Rid);
+  AssertEquals('', Objs[2].Name);
+
+  Blocks := S7PlusParseExploreDataBlocks(Reply);
+  AssertEquals('the DB list keeps only the DB', 1, Length(Blocks));
+  AssertEquals('TestDB_Opt', Blocks[0].Name);
+  AssertEquals(4, Blocks[0].Number);
+end;
+
+procedure TTestS7PlusTypeInfo.OnlyUdtAndFBTypesHaveAProgramObject;
+begin
+  //measured on a PLC: UDT n and FB n; the rest has no object of its own
+  AssertEquals('a UDT', $89FD0002, S7PlusTypeObjectRid($91000002));
+  AssertEquals('an FB instance', $8A120003, S7PlusTypeObjectRid($93000003));
+  AssertEquals('a struct inside UDT 10', 0, S7PlusTypeObjectRid($9101000A));
+  AssertEquals('a struct inside an FB', 0, S7PlusTypeObjectRid($9305043C));
+  AssertEquals('a system type', 0, S7PlusTypeObjectRid($0200020B));
+  AssertEquals('a global DB', 0, S7PlusTypeObjectRid($92000001));
+  AssertEquals('a scalar', 0, S7PlusTypeObjectRid(0));
+end;
+
+procedure TTestS7PlusTypeInfo.TypeNamesAreFoundByTheirTypeRid;
+
+  function Obj(ARid, AClass:Cardinal; const AName:String):TS7PlusProgramObject;
+  begin
+    Result.Rid := ARid;
+    Result.ClassId := AClass;
+    Result.Name := AName;
+  end;
+
+var
+  Objs:TS7PlusProgramObjectArray;
+  Names:TS7PlusTypeNames;
+  Vars:TS7PlusVarInfoArray;
+begin
+  SetLength(Objs, 6);
+  Objs[0] := Obj($89FD000A, S7PlusIds_UDTClassRID, 'Samples');
+  Objs[1] := Obj($8A0E0003, S7PlusIds_DBClassRID, 'iCommBLs');
+  Objs[2] := Obj($89FD0002, S7PlusIds_UDTClassRID, 'Receita');
+  Objs[3] := Obj($8A120003, S7PlusIds_FBClassRID, 'LeRegistradores_MBTCP');
+  Objs[4] := Obj($8A130003, 2579, 'Set-ResetHWAlarm'); //an FC with the same number
+  Objs[5] := Obj($89FD0001, S7PlusIds_UDTClassRID, 'Item_Receita');
+  Names := S7PlusBuildTypeNames(Objs);
+  AssertEquals('the UDTs and the FB only', 4, Length(Names));
+  AssertEquals('Receita', S7PlusFindTypeName(Names, $91000002));
+  AssertEquals('Item_Receita', S7PlusFindTypeName(Names, $91000001));
+  AssertEquals('Samples', S7PlusFindTypeName(Names, $9100000A));
+  AssertEquals('LeRegistradores_MBTCP', S7PlusFindTypeName(Names, $93000003));
+  AssertEquals('the struct inside Samples is not Samples', '', S7PlusFindTypeName(Names, $9101000A));
+  AssertEquals('a UDT not in the program', '', S7PlusFindTypeName(Names, $91000099));
+  SetLength(Names, 0);
+  AssertEquals('no names read', '', S7PlusFindTypeName(Names, $91000002));
+
+  Names := S7PlusBuildTypeNames(Objs);
+  SetLength(Vars, 2);
+  FillChar(Vars[0], SizeOf(Vars[0]), 0);
+  FillChar(Vars[1], SizeOf(Vars[1]), 0);
+  Vars[0].TypeRid := $91000002;
+  Vars[1].TypeRid := 0;
+  S7PlusApplyTypeNames(Vars, Names);
+  AssertEquals('Receita', Vars[0].TypeName);
+  AssertEquals('a scalar', '', Vars[1].TypeName);
 end;
 
 initialization

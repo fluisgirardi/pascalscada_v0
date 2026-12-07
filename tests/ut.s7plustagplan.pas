@@ -130,6 +130,7 @@ type
     procedure HardwareAndConnectionIdsAreWordTags;
     procedure ANegativeIndexIsNotTheSameNameAsThePositiveOne;
     procedure AnAreaTagHasTheAreaAsItsParent;
+    procedure AUdtMemberShowsTheNameOfItsUdt;
   end;
 
 implementation
@@ -1467,6 +1468,28 @@ begin
   AssertEquals('pArr_NegLow_2', S7PlusSuggestedName('Arr_NegLow[2]', 'p'));
   AssertEquals('a dash that is not an index stays a separator', 'pA_B', S7PlusSuggestedName('A-B', 'p'));
   AssertEquals('second dimension', 'pArr_1_m3', S7PlusSuggestedName('Arr[1,-3]', 'p'));
+end;
+
+procedure TTestS7PlusTagPlan.AUdtMemberShowsTheNameOfItsUdt;
+var
+  V:TS7PlusVarInfo;
+  L:TS7PlusCandidateArray;
+  A:TPLCTagInfoArray;
+begin
+  SetLength(L, 2);
+  V := Var_('DB4.Motor', 17);
+  V.TypeRid := $91000001;
+  V.TypeName := 'UDT_TestMotor';
+  L[0] := S7PlusClassifyVar(V, '');
+  V := Var_('DB4.Mix', 17);
+  V.TypeRid := $91010001; //an anonymous STRUCT: no name
+  L[1] := S7PlusClassifyVar(V, '');
+  AssertEquals('the candidate keeps the name', 'UDT_TestMotor', L[0].TypeName);
+  AssertEquals('as TIA writes it', '"UDT_TestMotor"', S7PlusCandidateTypeName(L[0]));
+  AssertEquals('no name: the soft type', 'Struct', S7PlusCandidateTypeName(L[1]));
+  A := S7PlusTagInfosOf(L);
+  AssertEquals('ListTags gives the UDT', '"UDT_TestMotor"', A[FindInfo(A, 'DB4.Motor')].NativeType);
+  AssertEquals('and Struct for the anonymous one', 'Struct', A[FindInfo(A, 'DB4.Mix')].NativeType);
 end;
 
 initialization

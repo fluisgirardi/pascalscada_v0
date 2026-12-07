@@ -549,7 +549,7 @@ end;
 //what follows the name on the tree: the PLC type, and why a variable is not a tag
 function TfrmS7PlusBasketBuilder.Decoration(aIndex:LongInt):String;
 begin
-  Result := ' : '+S7PlusSoftTypeName(FCandidates[aIndex].SoftDataType);
+  Result := ' : '+S7PlusCandidateTypeName(FCandidates[aIndex]);
   if FCandidates[aIndex].IsString and (FCandidates[aIndex].StringLength>=0) then
     Result := Result+'['+IntToStr(FCandidates[aIndex].StringLength)+']';
   if FCandidates[aIndex].IsArray then

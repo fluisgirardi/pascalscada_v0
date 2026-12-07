@@ -218,8 +218,13 @@ type
     FTypeInfoCached:Boolean;
     FLastBrowseTiRid:Cardinal;
     FTypeInfoObjects:TS7PlusObjectArray;
+    //the names of the UDTs/FBs of the program (TS7PlusVarInfo.TypeName), from the program tree
+    FTypeNames:TS7PlusTypeNames;
+    FTypeNamesLoaded:Boolean;
     FExploreDelayMs:Integer;
     FMaxItemsPerRequest:Integer;
+    procedure KeepTypeNames(const Objects:TS7PlusProgramObjectArray);
+    procedure ApplyTypeNames(var Vars:TS7PlusVarInfoArray);
     procedure SetMaxItemsPerRequest(AValue:Integer);
     //Items of Items[First..] that go in ONE request (the item limit and the size of the reply);
     //Bytes is what their reply takes. One item alone goes out whatever its size.
@@ -529,6 +534,9 @@ type
     //: The type-info RID of the DB the last successful BrowseDB read.
     property LastBrowseTiRid:Cardinal read FLastBrowseTiRid;
     function ListDataBlocks(out Blocks:TS7PlusDataBlockInfoArray):Boolean;
+    //: Every object of the PLC program tree (the same EXPLORE as ListDataBlocks), whatever its
+    //: class, with its RelationId, ClassId and ObjectVariableTypeName.
+    function ListProgramObjects(out Objects:TS7PlusProgramObjectArray):Boolean;
     //: The attributes AttrIds of one object of the PLC (an EXPLORE of RelationId, e.g. $8A0E0000+DB number
     //: for a DB), decoded; see S7PlusParseObjectAttrs. Reads the object and everything below it.
     function ReadObjectAttributes(RelationId:Cardinal; const AttrIds:array of Cardinal;
@@ -4270,6 +4278,7 @@ begin
 
   S7PlusBuildTree(RootNodes, FTypeInfoObjects);
   Vars := S7PlusBuildFlatList(RootNodes);
+  ApplyTypeNames(Vars);
   Result := true;
   Debug(Format('BrowseDB: DB%d -> %d variaveis',[DBNumber, Length(Vars)]));
 end;
@@ -4291,6 +4300,7 @@ begin
 
   S7PlusBuildTree(RootNodes, FTypeInfoObjects);
   Vars := S7PlusBuildFlatList(RootNodes);
+  ApplyTypeNames(Vars);
   Debug(Format('BrowseNativeArea: %s -> %d variaveis',[AreaName, Length(Vars)]));
 end;
 
@@ -4314,6 +4324,34 @@ procedure TS7PlusConnection.RefreshTypeInfo;
 begin
   FTypeInfoCached := false;
   SetLength(FTypeInfoObjects, 0);
+  FTypeNamesLoaded := false;
+  SetLength(FTypeNames, 0);
+end;
+
+procedure TS7PlusConnection.KeepTypeNames(const Objects:TS7PlusProgramObjectArray);
+begin
+  FTypeNames := S7PlusBuildTypeNames(Objects);
+  FTypeNamesLoaded := true;
+end;
+
+//The names come from the same EXPLORE of the program tree as the DB list: usually already read by
+//ListDataBlocks; otherwise read once here. Without them the browse still works, with no names.
+procedure TS7PlusConnection.ApplyTypeNames(var Vars:TS7PlusVarInfoArray);
+var
+  Objs:TS7PlusProgramObjectArray;
+  i:Integer;
+  Any:Boolean;
+begin
+  Any := false;
+  for i:=0 to High(Vars) do
+    if S7PlusTypeObjectRid(Vars[i].TypeRid)<>0 then begin
+      Any := true;
+      break;
+    end;
+  if not Any then exit;
+  if not FTypeNamesLoaded then
+    ListProgramObjects(Objs);
+  S7PlusApplyTypeNames(Vars, FTypeNames);
 end;
 
 function TS7PlusConnection.ReadObjectAttributes(RelationId:Cardinal; const AttrIds:array of Cardinal;
@@ -4349,6 +4387,7 @@ end;
 
 function TS7PlusConnection.ListDataBlocks(out Blocks:TS7PlusDataBlockInfoArray):Boolean;
 var
+  Objs:TS7PlusProgramObjectArray;
   RespPayload:TBytes;
   AttrIds:array[0..1] of Cardinal;
 begin
@@ -4360,8 +4399,28 @@ begin
     Debug('ListDataBlocks: falha ao explorar o programa do CLP');
     exit;
   end;
-  Blocks := S7PlusParseExploreDataBlocks(RespPayload);
-  Debug(Format('ListDataBlocks: %d DBs encontradas',[Length(Blocks)]));
+  Objs := S7PlusParseExploreProgramObjects(RespPayload);
+  Blocks := S7PlusDataBlocksOf(Objs);
+  KeepTypeNames(Objs);
+  Debug(Format('ListDataBlocks: %d DBs encontradas, %d tipos com nome',[Length(Blocks), Length(FTypeNames)]));
+end;
+
+function TS7PlusConnection.ListProgramObjects(out Objects:TS7PlusProgramObjectArray):Boolean;
+var
+  RespPayload:TBytes;
+  AttrIds:array[0..1] of Cardinal;
+begin
+  SetLength(Objects, 0);
+  AttrIds[0] := S7PlusIds_ObjectVariableTypeName;
+  AttrIds[1] := S7PlusIds_BlockBlockNumber;
+  Result := Explore(S7PlusIds_NativeThePLCProgramRID, AttrIds, RespPayload);
+  if not Result then begin
+    Debug('ListProgramObjects: falha ao explorar o programa do CLP');
+    exit;
+  end;
+  Objects := S7PlusParseExploreProgramObjects(RespPayload);
+  KeepTypeNames(Objects);
+  Debug(Format('ListProgramObjects: %d objetos',[Length(Objects)]));
 end;
 
 function TS7PlusConnection.ReadActiveAlarms(const Languages:array of Cardinal; out Alarms:TS7PlusAlarmArray):Boolean;

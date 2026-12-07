@@ -576,7 +576,7 @@ end;
 //what follows the name on the tree: the PLC type, and why a variable is not a tag
 function TfrmS7PlusTagBuilder.Decoration(aIndex: LongInt): String;
 begin
-  Result:=' : '+S7PlusSoftTypeName(FCandidates[aIndex].SoftDataType);
+  Result:=' : '+S7PlusCandidateTypeName(FCandidates[aIndex]);
   if FCandidates[aIndex].IsString and (FCandidates[aIndex].StringLength>=0) then
     Result:=Result+'['+IntToStr(FCandidates[aIndex].StringLength)+']';
   if FCandidates[aIndex].IsArray then
@@ -740,7 +740,7 @@ begin
           if k<High(levels) then begin
             //a level above the variable: a structure, with its size
             if structIdx.Find(key, p) then begin
-              aText:=aText+' : '+S7PlusSoftTypeName(FCandidates[PtrInt(structIdx.Objects[p])].SoftDataType);
+              aText:=aText+' : '+S7PlusCandidateTypeName(FCandidates[PtrInt(structIdx.Objects[p])]);
               //inside an array element there can be thousands of levels: no size for them
               if Pos('[', key)=0 then
                 aText:=aText+' ('+SizeText(FBlocks[aBlock].Cands, key, false)+')';

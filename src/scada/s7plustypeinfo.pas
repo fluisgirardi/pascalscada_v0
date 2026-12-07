@@ -206,6 +206,16 @@ type
     //: how it lays the variable out); 0/0 when the node has no Vte.
     OffsetInfoType:Byte;
     BitOffsetFlags:Byte;
+    //: The RID of the type object that describes this variable's layout in the PLC's type-info
+    //: container: a structure (a UDT, an anonymous STRUCT, an FB instance), or for an array of
+    //: structures the type of one element; for the root, the type of the whole DB/area. 0 for a
+    //: scalar, a STRING or an array of scalars. The same RID for two variables means the same type,
+    //: so it groups the members of one UDT even when its name is not known.
+    TypeRid:Cardinal;
+    //: The name of that type in the PLC program: the UDT ("Receita") or, for an FB instance, the FB.
+    //: '' for an anonymous STRUCT, a system type (IP_V4, TCON_IP_v4...), a global DB or when the
+    //: names could not be read (see S7PlusTypeObjectRid).
+    TypeName:String;
   end;
   TS7PlusVarInfoArray = array of TS7PlusVarInfo;
 
@@ -237,6 +247,44 @@ function S7PlusParseExploreDataBlocks(const Response:TBytes):TS7PlusDataBlockInf
 //: The identity of a list of DBs (name, number, RID of each, in a fixed order), to tell whether
 //: the program of the PLC has other DBs than when it was last read.
 function S7PlusBlockSignature(const Blocks:TS7PlusDataBlockInfoArray):String;
+
+type
+  //: One object of the PLC program tree read by S7PlusParseExploreProgramObjects: its RelationId,
+  //: its class and its ObjectVariableTypeName ('' when the reply has none).
+  TS7PlusProgramObject = record
+    Rid:Cardinal;
+    ClassId:Cardinal;
+    Name:String;
+  end;
+  TS7PlusProgramObjectArray = array of TS7PlusProgramObject;
+
+//: Every object of a structured EXPLORE(NativeThePLCProgramRID, [ObjectVariableTypeName, ...]) reply
+//: (same walk as S7PlusParseExploreDataBlocks, without keeping only the DBs).
+function S7PlusParseExploreProgramObjects(const Response:TBytes):TS7PlusProgramObjectArray;
+
+const
+  S7PlusIds_UDTClassRID = 3932; //: ClassId of a UDT (PLC data type) in the program tree.
+  S7PlusIds_FBClassRID  = 2578; //: ClassId of a function block in the program tree.
+
+//: The program-tree object that names the type TypeRid (TS7PlusVarInfo.TypeRid), or 0 when there is
+//: none. Measured on a PLC against the interface XML of its DBs: a UDT type $9100nnnn is the UDT
+//: object $89FDnnnn, an FB instance type $9300nnnn the FB $8A12nnnn. $9101.., $9301.. and the like
+//: are anonymous structures inside them and $02.. system types: no object (their low word is NOT
+//: the number of a block - a lookup by it alone gives wrong names).
+function S7PlusTypeObjectRid(TypeRid:Cardinal):Cardinal;
+
+type
+  //: Type names by program-object RID, sorted by Rid (see S7PlusBuildTypeNames).
+  TS7PlusTypeNames = array of TS7PlusProgramObject;
+
+//: The named UDTs and FBs of the program tree, sorted for S7PlusFindTypeName.
+function S7PlusBuildTypeNames(const Objects:TS7PlusProgramObjectArray):TS7PlusTypeNames;
+//: The name of the type TypeRid ('' when not known).
+function S7PlusFindTypeName(const Names:TS7PlusTypeNames; TypeRid:Cardinal):String;
+//: Fills TypeName of every variable from Names.
+procedure S7PlusApplyTypeNames(var Vars:TS7PlusVarInfoArray; const Names:TS7PlusTypeNames);
+//: The DBs among the program objects (what S7PlusParseExploreDataBlocks returns).
+function S7PlusDataBlocksOf(const Objects:TS7PlusProgramObjectArray):TS7PlusDataBlockInfoArray;
 
 //: Reads, from an EXPLORE reply, the attribute AttrId of the object whose RelationId is
 //: RelationId (searched through the nested objects too). False when the reply has no such
@@ -899,6 +947,17 @@ begin
   end;
 end;
 
+//The type object a node points to (see TS7PlusVarInfo.TypeRid): the root and an element of an array of
+//structures carry it in RelationId, a member in its own offset info.
+function S7PlusNodeTypeRid(const Node:TS7PlusNode):Cardinal;
+begin
+  Result := 0;
+  if Node.NodeType in [ntRoot, ntStructArray] then
+    Result := Node.RelationId
+  else if Node.HasVte and Node.Vte.OffsetInfo.HasRelation then
+    Result := Node.Vte.OffsetInfo.RelationId;
+end;
+
 procedure S7PlusWalk(const Node:TS7PlusNode; Names:String; const Lids:TS7PlusLIDArray; ByteOffset, ImageOffset:Integer; Classic:Boolean; var Result_:TS7PlusVarInfoArray); forward;
 
 procedure S7PlusWalk(const Node:TS7PlusNode; Names:String; const Lids:TS7PlusLIDArray; ByteOffset, ImageOffset:Integer; Classic:Boolean; var Result_:TS7PlusVarInfoArray);
@@ -993,6 +1052,8 @@ begin
     Info.DataSize := 0;
     Info.OffsetInfoType := 0;
     Info.BitOffsetFlags := 0;
+    Info.TypeRid := S7PlusNodeTypeRid(Node);
+    Info.TypeName := '';
     if Node.HasVte then begin
       Info.OffsetInfoType := S7PlusVteOffsetInfoType(Node.Vte);
       Info.BitOffsetFlags := Node.Vte.BitOffsetInfoFlags;
@@ -1028,6 +1089,8 @@ begin
     Info.DataSize := 0;
   Info.OffsetInfoType := 0;
   Info.BitOffsetFlags := 0;
+  Info.TypeRid := S7PlusNodeTypeRid(Node);
+  Info.TypeName := '';
   if Node.HasVte then begin
     Info.OffsetInfoType := S7PlusVteOffsetInfoType(Node.Vte);
     Info.BitOffsetFlags := Node.Vte.BitOffsetInfoFlags;
@@ -1086,7 +1149,7 @@ begin
     SetLength(Result, Length(Result)-1);
 end;
 
-function S7PlusParseExploreDataBlocks(const Response:TBytes):TS7PlusDataBlockInfoArray;
+function S7PlusParseExploreProgramObjects(const Response:TBytes):TS7PlusProgramObjectArray;
 type
   TStackEntry = record
     RelId:Cardinal;
@@ -1130,13 +1193,10 @@ begin
     else if Tag=S7PlusElement_TerminatingObject then begin
       inc(Offset);
       if Length(Stack)>0 then begin
-        if (Stack[High(Stack)].ClassId=S7PlusIds_DBClassRID) and
-           ((Stack[High(Stack)].RelId shr 16)=$8A0E) then begin
-          SetLength(Result, Length(Result)+1);
-          Result[High(Result)].Name := Stack[High(Stack)].Name;
-          Result[High(Result)].Number := Stack[High(Stack)].RelId and $FFFF;
-          Result[High(Result)].Rid := Stack[High(Stack)].RelId;
-        end;
+        SetLength(Result, Length(Result)+1);
+        Result[High(Result)].Rid := Stack[High(Stack)].RelId;
+        Result[High(Result)].ClassId := Stack[High(Stack)].ClassId;
+        Result[High(Result)].Name := Stack[High(Stack)].Name;
         SetLength(Stack, Length(Stack)-1);
       end;
     end
@@ -1157,6 +1217,90 @@ begin
     else
       inc(Offset); //response preamble / unhandled element tags (e.g. Relation)
   end;
+end;
+
+function S7PlusTypeObjectRid(TypeRid:Cardinal):Cardinal;
+begin
+  case TypeRid shr 16 of
+    $9100: Result := $89FD0000 or (TypeRid and $FFFF);
+    $9300: Result := $8A120000 or (TypeRid and $FFFF);
+  else
+    Result := 0;
+  end;
+end;
+
+function S7PlusBuildTypeNames(const Objects:TS7PlusProgramObjectArray):TS7PlusTypeNames;
+var
+  i, j, n:Integer;
+  T:TS7PlusProgramObject;
+begin
+  SetLength(Result, Length(Objects));
+  n := 0;
+  for i:=0 to High(Objects) do
+    if (Objects[i].Name<>'') and
+       (((Objects[i].ClassId=S7PlusIds_UDTClassRID) and ((Objects[i].Rid shr 16)=$89FD)) or
+        ((Objects[i].ClassId=S7PlusIds_FBClassRID) and ((Objects[i].Rid shr 16)=$8A12))) then begin
+      Result[n] := Objects[i];
+      Inc(n);
+    end;
+  SetLength(Result, n);
+  //insertion sort: a program has some hundreds of them, read once per connection
+  for i:=1 to n-1 do begin
+    T := Result[i];
+    j := i-1;
+    while (j>=0) and (Result[j].Rid>T.Rid) do begin
+      Result[j+1] := Result[j];
+      Dec(j);
+    end;
+    Result[j+1] := T;
+  end;
+end;
+
+function S7PlusFindTypeName(const Names:TS7PlusTypeNames; TypeRid:Cardinal):String;
+var
+  Rid:Cardinal;
+  Lo, Hi, Mid:Integer;
+begin
+  Result := '';
+  Rid := S7PlusTypeObjectRid(TypeRid);
+  if Rid=0 then exit;
+  Lo := 0;
+  Hi := High(Names);
+  while Lo<=Hi do begin
+    Mid := (Lo+Hi) div 2;
+    if Names[Mid].Rid=Rid then begin
+      Result := Names[Mid].Name;
+      exit;
+    end;
+    if Names[Mid].Rid<Rid then Lo := Mid+1 else Hi := Mid-1;
+  end;
+end;
+
+procedure S7PlusApplyTypeNames(var Vars:TS7PlusVarInfoArray; const Names:TS7PlusTypeNames);
+var
+  i:Integer;
+begin
+  for i:=0 to High(Vars) do
+    Vars[i].TypeName := S7PlusFindTypeName(Names, Vars[i].TypeRid);
+end;
+
+function S7PlusParseExploreDataBlocks(const Response:TBytes):TS7PlusDataBlockInfoArray;
+begin
+  Result := S7PlusDataBlocksOf(S7PlusParseExploreProgramObjects(Response));
+end;
+
+function S7PlusDataBlocksOf(const Objects:TS7PlusProgramObjectArray):TS7PlusDataBlockInfoArray;
+var
+  i:Integer;
+begin
+  SetLength(Result, 0);
+  for i:=0 to High(Objects) do
+    if (Objects[i].ClassId=S7PlusIds_DBClassRID) and ((Objects[i].Rid shr 16)=$8A0E) then begin
+      SetLength(Result, Length(Result)+1);
+      Result[High(Result)].Name := Objects[i].Name;
+      Result[High(Result)].Number := Objects[i].Rid and $FFFF;
+      Result[High(Result)].Rid := Objects[i].Rid;
+    end;
 end;
 
 function S7PlusBlockSignature(const Blocks:TS7PlusDataBlockInfoArray):String;

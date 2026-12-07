@@ -162,6 +162,9 @@ type
     //: mas no modo de tags simples pode virar um TPLCTagNumber próprio, lido pelo caminho; TagType e
     //: Swap* valem então (ver S7PlusMarkArrays).
     IsElement:Boolean;
+    //: Nome da UDT (ou do FB, numa instância) no programa do CLP; '' se não tem (ver
+    //: TS7PlusVarInfo.TypeName).
+    TypeName:String;
   end;
   TS7PlusCandidateArray = array of TS7PlusCandidate;
 
@@ -248,6 +251,15 @@ function S7PlusTagTypeOf(SoftDataType:Byte; out TagType:TTagType;
 //: Type name the way TIA Portal writes it (DInt, Real, ...); '?<code>' if unknown.
 {$ENDIF}
 function S7PlusSoftTypeName(SoftDataType:Byte):String;
+
+{$IFDEF PORTUGUES}
+//: O tipo de um candidato como o TIA Portal o escreve: o nome da UDT/FB entre aspas
+//: ("Receita") quando o CLP o informa, senão S7PlusSoftTypeName (Struct, DInt...).
+{$ELSE}
+//: The type of a candidate the way TIA Portal writes it: the UDT/FB name in quotes ("Receita")
+//: when the PLC gives it, otherwise S7PlusSoftTypeName (Struct, DInt...).
+{$ENDIF}
+function S7PlusCandidateTypeName(const C:TS7PlusCandidate):String;
 
 {$IFDEF PORTUGUES}
 //: Classifica uma variável lida do CLP. DBName: nome simbólico do DB dela (''
@@ -618,7 +630,7 @@ begin
       Info.Name := Levels[High(Levels)];
       Info.ParentPath := JoinLevels(Levels, High(Levels));
       Info.Group := Levels[0];
-      Info.NativeType := S7PlusSoftTypeName(Candidates[i].SoftDataType);
+      Info.NativeType := S7PlusCandidateTypeName(Candidates[i]);
       Info.TagType := pttDefault;
       Info.ElementCount := 1;
       n := S7PlusDataTypeSize(Candidates[i].SoftDataType, 0);
@@ -1352,6 +1364,14 @@ begin
   SwapDWords := Size>=8;
 end;
 
+function S7PlusCandidateTypeName(const C:TS7PlusCandidate):String;
+begin
+  if C.TypeName<>'' then
+    Result := '"'+C.TypeName+'"'
+  else
+    Result := S7PlusSoftTypeName(C.SoftDataType);
+end;
+
 function S7PlusSoftTypeName(SoftDataType:Byte):String;
 begin
   case TS7PlusSoftDataType(SoftDataType) of
@@ -1433,6 +1453,7 @@ begin
   Result.ElementSize := 0;
   Result.ViaPath := false;
   Result.IsElement := false;
+  Result.TypeName := V.TypeName;
   SetLength(Result.Members, 0);
 
   if (DBName<>'') and StartsWithDBNumber(V.Name, RestStart) then

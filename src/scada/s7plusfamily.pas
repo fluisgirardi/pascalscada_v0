@@ -435,6 +435,11 @@ type
     //: Every attribute an EXPLORE of the object returns by default (with no attribute list), with the ids.
     function ReadObjectAllAttributes(RelationId:Cardinal; out Ids:TCardinalDynArray;
       out Values:TS7PlusAttrValues):TProtocolIOResult;
+    //: Every object of the PLC program tree (not only the DBs), with its RID, class and name.
+    function ListProgramObjects(out Objects:TS7PlusProgramObjectArray):TProtocolIOResult;
+    //: The raw payload of an EXPLORE of ExploreId (AttrIds empty: what the PLC returns by default).
+    //: For diagnostics and tools.
+    function ExploreRaw(ExploreId:Cardinal; const AttrIds:array of Cardinal; out Payload:TBytes):TProtocolIOResult;
     //: Reads the alarms that are active in the PLC now (S7-1200/1500: the alarm subsystem's DAI objects), with
     //: the texts of the languages asked for (Languages empty = all; e.g. S7PlusLang_Portuguese_BR = 1046).
     //: Needs no subscription: it is one EXPLORE, so it can be called whenever a snapshot is wanted.
@@ -2914,6 +2919,42 @@ begin
       exit;
     end;
     if FConnection.ReadObjectAllAttributes(RelationId, Ids, Values) then
+      Result := ioOk
+    else
+      Result := FailResult;
+  finally
+    UnlockDriverIO;
+  end;
+end;
+
+function TS7CommPlusDriver.ListProgramObjects(out Objects:TS7PlusProgramObjectArray):TProtocolIOResult;
+begin
+  SetLength(Objects, 0);
+  LockDriverIO;
+  try
+    if not EnsureConnected then begin
+      Result := FailResult;
+      exit;
+    end;
+    if FConnection.ListProgramObjects(Objects) then
+      Result := ioOk
+    else
+      Result := FailResult;
+  finally
+    UnlockDriverIO;
+  end;
+end;
+
+function TS7CommPlusDriver.ExploreRaw(ExploreId:Cardinal; const AttrIds:array of Cardinal; out Payload:TBytes):TProtocolIOResult;
+begin
+  SetLength(Payload, 0);
+  LockDriverIO;
+  try
+    if not EnsureConnected then begin
+      Result := FailResult;
+      exit;
+    end;
+    if FConnection.Explore(ExploreId, AttrIds, Payload) then
       Result := ioOk
     else
       Result := FailResult;
