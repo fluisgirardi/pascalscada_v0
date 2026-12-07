@@ -11,9 +11,9 @@ tags. Everything is also available from code when you need finer control.
 > <https://github.com/fluisgirardi/pascalscada>. Some recently added drivers —
 > in particular the CODESYS V3 symbol driver — are still marked as
 > **test-stage**; see [Experimental drivers](#experimental-drivers) below.
-> The trend curve viewer (`THMITrendViewer`) and its configuration dialog are
-> also **test-stage**; see
-> [Trend curve viewer](#trend-curve-viewer-test-stage).
+> The trend curve viewer (`THMITrendViewer`) and its configuration dialog have
+> completed testing and are ready for production; see
+> [Trend curve viewer](#trend-curve-viewer).
 
 ## Features
 
@@ -204,11 +204,11 @@ for BOOL, INT, REAL and LREAL, but:
 Keep the test-stage label in mind and do not use this driver in production
 until wider coverage is confirmed.
 
-## Trend curve viewer (test stage)
+## Trend curve viewer
 
 `THMITrendViewer` and `THMITagArchive` add live trends and SQLite-backed
-history playback. This snapshot is **experimental / test stage**
-(git tag `trendviewer-test-stage`) — do not use it in production yet.
+history playback. Testing is complete (2026-12-07) and the components are
+**ready for production**. Early snapshots are tagged `trendviewer-test-stage`.
 
 - The chart is driven by a per-curve point collection: each sample appends
   `(Now, Value)`, and the X-axis marks are bound to that same collection, so
@@ -306,11 +306,12 @@ Y-axis resolution is configurable through `AxisStep` (tick interval; 0 = auto)
 and `AxisDecimals` (label decimals; -1 = auto) — both available in the
 object inspector, the configuration dialog and the INI file.
 
-Known limits: no long-run / many-curve stress test; history mode needs
-`sqlite3.dll` next to the application exe only (the IDE itself does not need
-it — `pascalscada_hmi.lpk` has no `sqlite3laz` dependency); INI writes can fail
-on restricted directories (the dialog reports the error). See the test-stage
-notes in chapter 33.
+Known limits: no extreme long-run / many-curve stress test (self-test at your
+own scale); history mode needs `sqlite3.dll` next to the application exe only
+(the IDE itself does not need it — `pascalscada_hmi.lpk` has no `sqlite3laz`
+dependency); INI writes can fail on restricted directories (the dialog reports
+the error), and whether the saved config is auto-loaded at startup is governed
+by `AutoLoadConfig` (default False). See chapter 33 of the user manual.
 
 ## License
 

@@ -15,9 +15,9 @@
   - 界面由 BuildUI 建控件、InitViewer 填数据，均在 FViewer 赋值后显式调用，
     避免 CreateNew 的 OnCreate 触发过早导致列表为空。
 
-  TEST STAGE / 测试阶段（2026-12-01）：
-  本单元为实验性快照，仅用于功能测试，请勿用于生产环境。
-  对应 git 标签 trendviewer-test-stage；详见《PascalSCADA 中文使用手册》第 33 章。
+  测试完成（2026-12-07）：
+  本单元已完成功能验证（批量添加、自定义颜色、样式套用、Y 轴范围/分辨率、
+  保存/加载 INI），可用于生产环境；详见《PascalSCADA 中文使用手册》第 33 章。
 }
 unit hmitrendconfigdlg;
 

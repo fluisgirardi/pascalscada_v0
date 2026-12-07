@@ -22,9 +22,10 @@
   - 曲线可在设计期 Curves 集合、运行时「组态」窗口或代码里配置。
   - 历史数据来自 THMITagArchive（SQLite 归档），支持导出 CSV、保存/重载 INI。
 
-  TEST STAGE / 测试阶段（2026-12-01）：
-  本单元为实验性快照，仅用于功能测试，请勿用于生产环境。
-  对应 git 标签 trendviewer-test-stage；详见《PascalSCADA 中文使用手册》第 33 章。
+  测试完成（2026-12-07）：
+  本单元已完成功能验证（在线/历史无缝切换、历史查询区间、时间轴日期行、
+  长时间查询抽稀防卡死、CSV/PDF 导出、归档保留等），可用于生产环境。
+  早期快照见 git 标签 trendviewer-test-stage；详见《PascalSCADA 中文使用手册》第 33 章。
 }
 unit hmitrendviewer;
 
