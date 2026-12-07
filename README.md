@@ -184,7 +184,8 @@ table, avoiding manual transcription of addresses:
 - A detailed **Chinese user manual** (covering the drivers, the Tag Builders,
   the CODESYS V3 protocol and chapter 33 on the trend curve viewer) is
   distributed separately from this repository.
-- Trend curve viewer (Chinese, in-repo): `docs/trend_viewer_cn.md`.
+- Trend curve viewer documentation (in-repo): `docs/trend_viewer_en.md`
+  (English) and `docs/trend_viewer_cn.md` (Chinese).
 - Ready-to-open Lazarus projects live in `examples/`, including
   `laz_modbus_tcp_example`, `laz_mqtt_console`, `laz_opcua_client`,
   `laz_s7commplus_structitems_gui`, `laz_linear_scalling` and many more.
@@ -299,8 +300,8 @@ history playback. Testing is complete (2026-12-07) and the components are
   component package or external tool is required. A small ASCII header line
   records mode, time and curve count (Chinese labels come from the rendered
   chart bitmap itself). `ExportPDF('out.pdf')` from code skips the dialogs.
-- Documentation: `docs/trend_viewer_cn.md` and chapter 33 of the Chinese
-  user manual (PDF).
+- Documentation: `docs/trend_viewer_en.md` (English), `docs/trend_viewer_cn.md`
+  (Chinese), and chapter 33 of the Chinese user manual (PDF).
 
 Y-axis resolution is configurable through `AxisStep` (tick interval; 0 = auto)
 and `AxisDecimals` (label decimals; -1 = auto) — both available in the
