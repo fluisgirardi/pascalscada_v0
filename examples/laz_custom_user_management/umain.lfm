@@ -4,14 +4,14 @@ object Form1: TForm1
   Top = 101
   Width = 522
   Caption = 'Form1'
-  ClientHeight = 355
+  ClientHeight = 376
   ClientWidth = 522
   Menu = MainMenu1
+  LCLVersion = '4.8.0.0'
   OnCreate = FormCreate
-  LCLVersion = '1.1'
   object HMIEdit1: THMIEdit
     Left = 237
-    Height = 23
+    Height = 25
     Top = 156
     Width = 80
     Alignment = taRightJustify
@@ -24,13 +24,11 @@ object Form1: TForm1
     PLCTag = PLCTagNumber1
     EnableMinValue = False
     EnableMaxValue = False
-    MinValue = 0
-    MaxValue = 0
     SecurityCode = 'autorizacao1'
   end
   object HMIEdit2: THMIEdit
     Left = 237
-    Height = 23
+    Height = 25
     Top = 200
     Width = 80
     Alignment = taRightJustify
@@ -43,15 +41,13 @@ object Form1: TForm1
     PLCTag = PLCTagNumber2
     EnableMinValue = False
     EnableMaxValue = False
-    MinValue = 0
-    MaxValue = 0
     SecurityCode = 'autorizacao2'
   end
   object TILabel1: TTILabel
     Left = 96
-    Height = 13
+    Height = 17
     Top = 16
-    Width = 107
+    Width = 108
     Font.Style = [fsBold]
     Link.TIObject = CustomizedUserManagement1
     Link.TIPropertyName = 'CurrentUserLogin'
@@ -59,26 +55,26 @@ object Form1: TForm1
   end
   object Label1: TLabel
     Left = 8
-    Height = 13
+    Height = 17
     Top = 16
-    Width = 71
+    Width = 75
     Caption = 'Current user:'
     ParentColor = False
   end
   object TILabel2: TTILabel
     Left = 96
-    Height = 13
+    Height = 17
     Top = 40
-    Width = 117
+    Width = 111
     Link.TIObject = CustomizedUserManagement1
     Link.TIPropertyName = 'LoggedSince'
     ParentFont = False
   end
   object Label2: TLabel
     Left = 8
-    Height = 13
+    Height = 17
     Top = 40
-    Width = 77
+    Width = 81
     Caption = 'Logged since:'
     ParentColor = False
   end
@@ -89,8 +85,8 @@ object Form1: TForm1
     OnGetUserLogin = CustomizedUserManagement1GetUserLogin
     OnCanAccess = CustomizedUserManagement1CanAccess
     OnLogout = CustomizedUserManagement1Logout
-    left = 112
-    top = 80
+    Left = 112
+    Top = 80
   end
   object PLCTagNumber1: TPLCTagNumber
     TagGUID = '{02219BCF-F5C9-4A96-87C1-D44C485A7DE5}'
@@ -102,12 +98,11 @@ object Form1: TForm1
     MemSubElement = 0
     MemReadFunction = 0
     MemWriteFunction = 0
+    LongAddress = ''
     EnableMaxValue = False
     EnableMinValue = False
-    MaxValue = 0
-    MinValue = 0
-    left = 112
-    top = 136
+    Left = 112
+    Top = 136
   end
   object PLCTagNumber2: TPLCTagNumber
     TagGUID = '{24D6F5A0-36E5-43EF-9E11-25B01FB20E61}'
@@ -119,16 +114,15 @@ object Form1: TForm1
     MemSubElement = 0
     MemReadFunction = 0
     MemWriteFunction = 0
+    LongAddress = ''
     EnableMaxValue = False
     EnableMinValue = False
-    MaxValue = 0
-    MinValue = 0
-    left = 112
-    top = 192
+    Left = 112
+    Top = 192
   end
   object MainMenu1: TMainMenu
-    left = 264
-    top = 80
+    Left = 264
+    Top = 80
     object MenuItem1: TMenuItem
       Caption = 'Users'
       object MenuItem2: TMenuItem
@@ -148,8 +142,8 @@ object Form1: TForm1
     end
   end
   object ActionList1: TActionList
-    left = 360
-    top = 80
+    Left = 360
+    Top = 80
     object PascalSCADALoginAction1: TPascalSCADALoginAction
       Category = 'PascalSCADA User Management'
       Caption = 'Login'
