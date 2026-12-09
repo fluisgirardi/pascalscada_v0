@@ -61,6 +61,8 @@ type
     function    CanAccessViaWinCCAuthCode(Code:LongInt):Boolean;
     function CheckIfUserIsAllowed(sc: UTF8String; RequireUserLogin: Boolean;
       var userlogin: UTF8String; const UserHint: UTF8String): Boolean; override;
+    //: Not supported by the WinCC security manager: always raises.
+    function UserLoginCanAccess(aUserLogin, sc: UTF8String): Boolean; override;
   published
     property FailureLogin;
     property LoginRetries;
@@ -352,6 +354,12 @@ end;
 function TWinCCUserManagement.CheckIfUserIsAllowed(sc: UTF8String;
   RequireUserLogin: Boolean; var userlogin: UTF8String;
   const UserHint: UTF8String): Boolean;
+begin
+  raise exception.Create(SWCCNotSupportCheckUserAuth);
+end;
+
+function TWinCCUserManagement.UserLoginCanAccess(aUserLogin, sc: UTF8String
+  ): Boolean;
 begin
   raise exception.Create(SWCCNotSupportCheckUserAuth);
 end;

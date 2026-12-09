@@ -97,6 +97,8 @@ type
     procedure   UnregisterSecurityCode({%H-}sc:UTF8String); virtual;
 
     function    CanAccess({%H-}sc:UTF8String):Boolean; virtual;
+    //: Tells whether the user identified by its login (not by UID) holds the security code sc. Does not log anybody in. Base: always false.
+    function    UserLoginCanAccess({%H-}aUserLogin, {%H-}sc:UTF8String):Boolean; virtual;
     function    GetRegisteredAccessCodes:TStringList; virtual;
 
     function    CheckIfUserIsAllowed({%H-}sc: UTF8String; RequireUserLogin: Boolean; var userlogin: UTF8String; const UserHint:UTF8String): Boolean; virtual;
@@ -325,6 +327,12 @@ begin
 end;
 
 function TBasicUserManagement.CanAccess(sc: UTF8String): Boolean;
+begin
+  Result:=false;
+end;
+
+function TBasicUserManagement.UserLoginCanAccess(aUserLogin, sc: UTF8String
+  ): Boolean;
 begin
   Result:=false;
 end;

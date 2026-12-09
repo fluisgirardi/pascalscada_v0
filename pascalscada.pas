@@ -38,7 +38,8 @@ uses
   S7PlusBlockHash, S7PlusReturnValue, OPCUAValues, OPCUAClient, OPCUADriver, 
   opcuaserver, MQTTProtocol, MQTTClient, MQTTDriver, CodesysDriver, 
   CodesysSymbolClient, XinJEModbusRTU, redundancytypes, 
-  redundancymemtransport, redundancyagent, LazarusPackageIntf;
+  redundancymemtransport, redundancyagent, redundancyauth, 
+  redundancylocaltransport, LazarusPackageIntf;
 
 implementation
 

@@ -112,6 +112,7 @@ type
     function SecurityCodeExists(sc: UTF8String): Boolean; override;
 
     function  CanAccess(sc:UTF8String):Boolean; override;
+    function  UserLoginCanAccess(aUserLogin, sc:UTF8String):Boolean; override;
 
   published
     property UID;
@@ -157,6 +158,9 @@ const
   _authorizations = 'authorizations';
   _userchanged = 'userchanged';
   _username = 'username';
+  _userlogincanaccess = 'userlogincanaccess';
+  _permission = 'permission';
+  _granted = 'granted';
 
 implementation
 
@@ -825,6 +829,60 @@ end;
 function TCentralUserManagement.CanAccess(sc: UTF8String): Boolean;
 begin
   Result:=CanAccess(sc,FUID);
+end;
+
+//pergunta ao servidor se o usuario (pelo login) tem a permissao sc, sem
+//logar ninguem e sem mexer no cache do usuario logado. O servidor responde
+//200 com {"user":..,"permission":..,"granted":bool} - usuario inexistente
+//vem com granted=false -, 400 para pedido mal formado e 500 se o WinCC nao
+//responde. So' um 200 com granted=true libera.
+//asks the server whether the user (by login) holds the code sc, logging
+//nobody in and leaving the logged user's cache alone. The server answers 200
+//with {"user":..,"permission":..,"granted":bool} - an unknown user comes
+//back with granted=false -, 400 for a malformed request and 500 when WinCC
+//does not answer. Only a 200 with granted=true allows.
+function TCentralUserManagement.UserLoginCanAccess(aUserLogin, sc: UTF8String
+  ): Boolean;
+var
+  jobj: TJSONObject;
+  aux: UTF8String;
+  Answer: TJSONData;
+  jGranted: TJSONBoolean;
+begin
+  Result:=false;
+  if (Trim(aUserLogin)='') or (Trim(sc)='') then
+    exit;
+
+  jobj:=TJSONObject.Create;
+  try
+    jobj.Add(_User, aUserLogin);
+    jobj.Add(_permission, sc);
+    case PostMethodInt(_userlogincanaccess, jobj, aux) of
+      0: begin
+        if FRaiseExceptOnConnFailure then
+          raise Exception.Create(_CannotConnectOnSecServer);
+        exit;
+      end;
+      200: ;
+      else
+        exit;
+    end;
+  finally
+    FreeAndNil(jobj);
+  end;
+
+  try
+    Answer:=GetJSON(aux);
+  except
+    exit;
+  end;
+  try
+    Result:=(Answer is TJSONObject) and
+            TJSONObject(Answer).Find(_granted, jGranted) and
+            jGranted.AsBoolean;
+  finally
+    FreeAndNil(Answer);
+  end;
 end;
 
 end.

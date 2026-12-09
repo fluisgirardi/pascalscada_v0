@@ -112,6 +112,7 @@ type
     procedure GiveTheUserName(var UserInfo:UTF8String);
     procedure AnswerCanAccess(securityCode:UTF8String; var CanAccess:Boolean);
     procedure AnswerUIDCanAccess(aUID:Integer; securityCode:UTF8String; var CanAccess:Boolean);
+    procedure AnswerUserLoginCanAccess(aUserLogin, securityCode:UTF8String; var CanAccess:Boolean);
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -149,6 +150,11 @@ type
     procedure TheEventDecidesForTheLoggedUser;
     procedure PermissionByUserIdAsksTheOtherEvent;
     procedure PermissionByUserIdIsNotAskedForANegativeId;
+    procedure PermissionByUserLoginAsksItsEvent;
+    procedure PermissionByUserLoginIsNotAskedForAnEmptyLogin;
+    procedure PermissionByUserLoginWithoutTheEventIsRefused;
+    procedure PermissionByUserLoginLogsNobodyIn;
+    procedure AnEventThatRaisesRefusesTheUserLogin;
 
     //gerenciador de seguranca / security manager
     procedure TheManagerIsASingleInstance;
@@ -246,6 +252,15 @@ procedure TTestUserManagement.AnswerUIDCanAccess(aUID:Integer;
   securityCode:UTF8String; var CanAccess:Boolean);
 begin
   CanAccess:=(aUID=FUserIdToGive) and (securityCode=FGrantedCode);
+end;
+
+procedure TTestUserManagement.AnswerUserLoginCanAccess(aUserLogin,
+  securityCode:UTF8String; var CanAccess:Boolean);
+begin
+  inc(FCheckCalls);
+  if aUserLogin='explode' then
+    raise Exception.Create('falha do evento');
+  CanAccess:=(aUserLogin=FValidLogin) and (securityCode=FGrantedCode);
 end;
 
 procedure TTestUserManagement.ANewUserManagementRegistersItself;
@@ -549,6 +564,55 @@ begin
 
   AssertFalse('sem usuario, sem permissao', FUsers.CanAccessAs('abrir_valvula', -1));
   AssertTrue('codigo vazio ainda passa',    FUsers.CanAccessAs('', -1));
+end;
+
+procedure TTestUserManagement.PermissionByUserLoginAsksItsEvent;
+begin
+  FUsers.OnUserLoginCanAccess:=@AnswerUserLoginCanAccess;
+  FGrantedCode:='abrir_valvula';
+
+  AssertTrue ('o usuario certo pode',      FUsers.UserLoginCanAccess('fabio','abrir_valvula'));
+  AssertFalse('outro usuario nao',         FUsers.UserLoginCanAccess('joao','abrir_valvula'));
+  AssertFalse('outro codigo nao',          FUsers.UserLoginCanAccess('fabio','parar_motor'));
+  AssertEquals('o evento foi consultado', 3, FCheckCalls);
+end;
+
+procedure TTestUserManagement.PermissionByUserLoginIsNotAskedForAnEmptyLogin;
+begin
+  //login vazio e' "nenhum usuario", como o identificador negativo
+  //an empty login is "no user", like a negative id
+  FUsers.OnUserLoginCanAccess:=@AnswerUserLoginCanAccess;
+  FGrantedCode:='abrir_valvula';
+
+  AssertFalse('sem usuario, sem permissao', FUsers.UserLoginCanAccess('  ','abrir_valvula'));
+  AssertTrue ('codigo vazio ainda passa',   FUsers.UserLoginCanAccess('',''));
+  AssertEquals('e o evento nem foi chamado', 0, FCheckCalls);
+end;
+
+procedure TTestUserManagement.PermissionByUserLoginWithoutTheEventIsRefused;
+begin
+  AssertFalse('sem o evento, nao', FUsers.UserLoginCanAccess('fabio','abrir_valvula'));
+  AssertTrue ('codigo vazio passa', FUsers.UserLoginCanAccess('fabio',''));
+end;
+
+procedure TTestUserManagement.PermissionByUserLoginLogsNobodyIn;
+begin
+  FUsers.OnUserLoginCanAccess:=@AnswerUserLoginCanAccess;
+  FGrantedCode:='abrir_valvula';
+
+  FUsers.UserLoginCanAccess('fabio','abrir_valvula');
+
+  AssertFalse('ninguem logado', FUsers.UserLogged);
+  AssertTrue ('e sem identificador', FUsers.UID<0);
+end;
+
+procedure TTestUserManagement.AnEventThatRaisesRefusesTheUserLogin;
+begin
+  FUsers.OnUserLoginCanAccess:=@AnswerUserLoginCanAccess;
+  FGrantedCode:='abrir_valvula';
+
+  AssertFalse('a excecao do evento nega', FUsers.UserLoginCanAccess('explode','abrir_valvula'));
+  AssertTrue ('mas codigo vazio passa',   FUsers.UserLoginCanAccess('explode',''));
 end;
 
 procedure TTestUserManagement.TheManagerIsASingleInstance;

@@ -101,6 +101,14 @@ type
     procedure WithoutTheCacheEveryPermissionIsAskedToTheServer;
     procedure WithoutTheCacheTheServerCanRefuse;
 
+    //permissao de outro usuario, pelo login / another user's permission, by login
+    procedure AUserLoginQuestionGoesToTheServer;
+    procedure AUserLoginIsAllowedOnlyWhenTheServerGrants;
+    procedure AnUnknownUserLoginIsRefused;
+    procedure AUserLoginQuestionTheServerFailsIsRefused;
+    procedure AUserLoginQuestionLogsNobodyIn;
+    procedure AnEmptyUserLoginAsksNothing;
+
     //os codigos de seguranca / the security codes
     procedure TheRegisteredCodesComeFromTheServer;
     procedure AnAnswerThatIsNotAListGivesNoCodes;
@@ -308,6 +316,72 @@ begin
   ServerAnswers(403, '{"error":"no"}');
 
   AssertFalse('o servidor negou', FUsers.CanAccess('abrir_valvula'));
+end;
+
+procedure TTestCentralUserManagement.AUserLoginQuestionGoesToTheServer;
+begin
+  ServerAnswers(200, '{"user":"joao","permission":"abrir_valvula","granted":true}');
+
+  FUsers.UserLoginCanAccess('joao','abrir_valvula');
+
+  AssertTrue  ('o servidor foi consultado', FServidor.EsperarRequisicoes(1, 3000));
+  AssertEquals('no endereco de permissao por login', '/userlogincanaccess', FServidor.UltimoCaminho);
+  AssertTrue  ('com o login',  Pos('"user" : "joao"', FServidor.UltimoCorpo)>0);
+  AssertTrue  ('e o codigo',   Pos('"permission" : "abrir_valvula"', FServidor.UltimoCorpo)>0);
+end;
+
+procedure TTestCentralUserManagement.AUserLoginIsAllowedOnlyWhenTheServerGrants;
+begin
+  ServerAnswers(200, '{"user":"joao","permission":"abrir_valvula","granted":true}');
+  AssertTrue('o servidor deixou', FUsers.UserLoginCanAccess('joao','abrir_valvula'));
+
+  ServerAnswers(200, '{"user":"joao","permission":"abrir_valvula","granted":false}');
+  AssertFalse('o servidor negou', FUsers.UserLoginCanAccess('joao','abrir_valvula'));
+
+  //200 sem o granted nao libera / a 200 without granted does not allow
+  ServerAnswers(200, '{"user":"joao","permission":"abrir_valvula"}');
+  AssertFalse('sem resposta clara, nao', FUsers.UserLoginCanAccess('joao','abrir_valvula'));
+end;
+
+procedure TTestCentralUserManagement.AnUnknownUserLoginIsRefused;
+begin
+  //o servidor responde 200 com granted=false para usuario inexistente
+  //the server answers 200 with granted=false for an unknown user
+  ServerAnswers(200, '{"user":"ninguem","permission":"abrir_valvula","granted":false}');
+
+  AssertFalse('nao existe, nao pode', FUsers.UserLoginCanAccess('ninguem','abrir_valvula'));
+end;
+
+procedure TTestCentralUserManagement.AUserLoginQuestionTheServerFailsIsRefused;
+begin
+  ServerAnswers(500, '{"error":"Server not available"}');
+  AssertFalse('erro do servidor nega', FUsers.UserLoginCanAccess('joao','abrir_valvula'));
+
+  ServerAnswers(400, '{"error":"JSON mal formado"}');
+  AssertFalse('pedido recusado nega', FUsers.UserLoginCanAccess('joao','abrir_valvula'));
+
+  ServerAnswers(200, 'isto nao e json');
+  AssertFalse('resposta invalida nega', FUsers.UserLoginCanAccess('joao','abrir_valvula'));
+end;
+
+procedure TTestCentralUserManagement.AUserLoginQuestionLogsNobodyIn;
+begin
+  ServerAnswers(200, '{"user":"joao","permission":"abrir_valvula","granted":true}');
+
+  FUsers.UserLoginCanAccess('joao','abrir_valvula');
+
+  AssertFalse('ninguem logado', FUsers.UserLogged);
+  AssertTrue ('e sem identificador', FUsers.UID<0);
+  AssertFalse('o logado continua sem a permissao', FUsers.CanAccess('abrir_valvula'));
+end;
+
+procedure TTestCentralUserManagement.AnEmptyUserLoginAsksNothing;
+begin
+  ServerAnswers(200, '{"granted":true}');
+
+  AssertFalse('sem login, nao', FUsers.UserLoginCanAccess('','abrir_valvula'));
+  AssertFalse('sem codigo, nao', FUsers.UserLoginCanAccess('joao',' '));
+  AssertEquals('e nada foi ao servidor', 0, FServidor.Requisicoes);
 end;
 
 procedure TTestCentralUserManagement.TheRegisteredCodesComeFromTheServer;

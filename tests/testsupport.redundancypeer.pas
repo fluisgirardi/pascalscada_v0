@@ -1,0 +1,344 @@
+{$i ../src/common/language.inc}
+{$IFDEF PORTUGUES}
+{:
+  @abstract(O outro processo dos testes de redundancia entre processos.)
+  @author(Fabio Luis Girardi <fabio@pascalscada.com>)
+
+  O proprio executavel dos testes, chamado com --redundancy-peer, vira um
+  processo com um driver redundante (TRedDriver) que obedece comandos pela
+  entrada padrao e responde pela saida padrao, uma linha por resposta. Assim o
+  CI nao precisa compilar outro programa.
+
+  Linha de comando: --redundancy-peer <grupo> <auto|master|follower> [segredo] [PreemptDelay]
+  Comandos: set <end> <valor> | tag <end> | value <end> | writes | role | quit
+  Respostas: ok | value <end> <valor> <status> | writes <n> <end> <valor> | role <papel>
+  Cada mudanca de papel tambem sai como "role <papel>".
+}
+{$ELSE}
+{:
+  @abstract(The other process of the cross-process redundancy tests.)
+  @author(Fabio Luis Girardi <fabio@pascalscada.com>)
+
+  The test executable itself, started with --redundancy-peer, becomes a
+  process with one redundant driver (TRedDriver) that obeys commands from the
+  standard input and answers on the standard output, one line per answer. So
+  the CI does not have to build another program.
+
+  Command line: --redundancy-peer <group> <auto|master|follower> [secret] [PreemptDelay]
+  Commands: set <addr> <value> | tag <addr> | value <addr> | writes | role | quit
+  Answers: ok | value <addr> <value> <status> | writes <n> <addr> <value> | role <role>
+  Each change of role also goes out as "role <role>".
+}
+{$ENDIF}
+unit testsupport.redundancypeer;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, process, syncobjs;
+
+const
+  RedundancyPeerSwitch = '--redundancy-peer';
+
+{$IFDEF PORTUGUES}
+//: Se o programa foi chamado como peer, roda o peer e devolve true (o programa deve sair).
+{$ELSE}
+//: If the program was started as a peer, runs the peer and returns true (the program must end).
+{$ENDIF}
+function RunRedundancyPeerIfAsked:Boolean;
+
+type
+
+  { TRedundancyPeer }
+
+  //: Test side: one peer process.
+  TRedundancyPeer = class
+  private
+    FProc:TProcess;
+    FPending:String;
+    FLines:TStringList;
+    procedure Drain;
+  public
+    constructor Create(const Group, Mode:String; const Secret:String = ''; PreemptDelay:LongInt = 2000);
+    destructor Destroy; override;
+    procedure Send(const Cmd:String);
+    {$IFDEF PORTUGUES}
+    //: Espera uma linha que comece com Prefix (bombeando CheckSynchronize); '' se nao veio.
+    {$ELSE}
+    //: Waits for a line starting with Prefix (pumping CheckSynchronize); '' if none came.
+    {$ENDIF}
+    function  WaitLine(const Prefix:String; Ms:LongInt = 5000):String;
+    //: Sends Cmd and waits for the answer starting with Prefix.
+    function  Ask(const Cmd, Prefix:String; Ms:LongInt = 5000):String;
+    //: Ends the process at once, as a crash would (no cleanup of its own).
+    procedure Kill;
+    function  Running:Boolean;
+  end;
+
+implementation
+
+uses
+  Tag, PLCTagNumber, redundancytypes, testsupport.reddriver;
+
+type
+
+  { TLineReader }
+
+  TLineReader = class(TThread)
+  public
+    Lock:TCriticalSection;
+    Lines:TStringList;
+    Eof:Boolean;
+    constructor Create;
+    destructor Destroy; override;
+  protected
+    procedure Execute; override;
+  end;
+
+constructor TLineReader.Create;
+begin
+  Lock:=TCriticalSection.Create;
+  Lines:=TStringList.Create;
+  inherited Create(false);
+  FreeOnTerminate:=false;
+end;
+
+destructor TLineReader.Destroy;
+begin
+  Lines.Free;
+  Lock.Free;
+  inherited Destroy;
+end;
+
+procedure TLineReader.Execute;
+var
+  s:String;
+begin
+  while not System.Eof(Input) do begin
+    ReadLn(Input, s);
+    Lock.Enter;
+    try
+      Lines.Add(Trim(s));
+    finally
+      Lock.Leave;
+    end;
+  end;
+  Lock.Enter;
+  try
+    Eof:=true;
+  finally
+    Lock.Leave;
+  end;
+end;
+
+procedure Say(const S:String);
+begin
+  WriteLn(S);
+  Flush(Output);
+end;
+
+function RunRedundancyPeerIfAsked:Boolean;
+var
+  drv:TRedDriver;
+  tags:array[0..99] of TPLCTagNumber;
+  reader:TLineReader;
+  mode:TRedundancyMode;
+  role, lastRole:TRedundancyRole;
+  cmd:TStringList;
+  line:String;
+  done, gotLine, eofIn:Boolean;
+  a:LongInt;
+begin
+  Result:=(ParamCount>=3) and (ParamStr(1)=RedundancyPeerSwitch);
+  if not Result then exit;
+
+  FillChar(tags, SizeOf(tags), 0);
+  if not RedundancyModeFromString(ParamStr(3), mode) then mode:=rmAuto;
+  drv:=TRedDriver.Create(nil);
+  cmd:=TStringList.Create;
+  cmd.Delimiter:=' ';
+  cmd.StrictDelimiter:=true;
+  reader:=TLineReader.Create;
+  try
+    drv.Redundancy.Group:=ParamStr(2);
+    drv.Redundancy.RetryInterval:=20;
+    drv.Redundancy.RequestTimeout:=2000;
+    if ParamCount>=4 then drv.Redundancy.SharedSecret:=ParamStr(4);
+    if ParamCount>=5 then drv.Redundancy.PreemptDelay:=StrToIntDef(ParamStr(5), 2000);
+    drv.Redundancy.Mode:=mode;
+
+    lastRole:=TRedundancyRole(-1);
+    done:=false;
+    repeat
+      CheckSynchronize(5);
+      role:=drv.RedundancyRole;
+      if role<>lastRole then begin
+        lastRole:=role;
+        Say('role '+RedundancyRoleName(role));
+      end;
+
+      reader.Lock.Enter;
+      try
+        gotLine:=reader.Lines.Count>0;
+        if gotLine then begin
+          line:=reader.Lines[0];
+          reader.Lines.Delete(0);
+        end;
+        eofIn:=reader.Eof and not gotLine;
+      finally
+        reader.Lock.Leave;
+      end;
+      //the test process is gone: so is this one
+      if eofIn then break;
+      if not gotLine then continue;
+
+      cmd.DelimitedText:=line;
+      if cmd.Count=0 then continue;
+      a:=0;
+      if cmd.Count>1 then a:=StrToIntDef(cmd[1], 0);
+      if (a<0) or (a>99) then a:=0;
+      if cmd[0]='quit' then
+        done:=true
+      else if cmd[0]='set' then begin
+        drv.Mem[a]:=StrToFloatDef(cmd[2], 0);
+        Say('ok');
+      end else if cmd[0]='tag' then begin
+        if tags[a]=nil then begin
+          tags[a]:=TPLCTagNumber.Create(nil);
+          tags[a].MemAddress:=a;
+          tags[a].UpdateTime:=50;
+          tags[a].ProtocolDriver:=drv;
+        end;
+        Say('ok');
+      end else if cmd[0]='value' then begin
+        if tags[a]=nil then
+          Say('value '+IntToStr(a)+' none')
+        else
+          Say(Format('value %d %s %d', [a, FloatToStr(tags[a].Value), Ord(tags[a].LastASyncReadStatus)]));
+      end else if cmd[0]='writes' then
+        Say(Format('writes %d %d %s', [drv.Writes, drv.LastWriteAddress, FloatToStr(drv.LastWriteValue)]))
+      else if cmd[0]='role' then
+        Say('role '+RedundancyRoleName(drv.RedundancyRole))
+      else
+        Say('error unknown command');
+    until done;
+  finally
+    for a:=0 to 99 do
+      FreeAndNil(tags[a]);
+    drv.Free;
+    cmd.Free;
+    //the reader may be blocked in ReadLn: the process ends with it
+  end;
+end;
+
+{ TRedundancyPeer }
+
+constructor TRedundancyPeer.Create(const Group, Mode:String; const Secret:String; PreemptDelay:LongInt);
+begin
+  FLines:=TStringList.Create;
+  FProc:=TProcess.Create(nil);
+  FProc.Executable:=ParamStr(0);
+  FProc.Parameters.Add(RedundancyPeerSwitch);
+  FProc.Parameters.Add(Group);
+  FProc.Parameters.Add(Mode);
+  FProc.Parameters.Add(Secret);
+  FProc.Parameters.Add(IntToStr(PreemptDelay));
+  FProc.Options:=[poUsePipes, poNoConsole];
+  FProc.Execute;
+end;
+
+destructor TRedundancyPeer.Destroy;
+var
+  t0:QWord;
+begin
+  if FProc.Running then begin
+    try
+      Send('quit');
+    except
+    end;
+    t0:=GetTickCount64;
+    while FProc.Running and (GetTickCount64-t0<3000) do begin
+      CheckSynchronize(5);
+      Drain;
+    end;
+    if FProc.Running then
+      FProc.Terminate(1);
+  end;
+  FProc.WaitOnExit;
+  FProc.Free;
+  FLines.Free;
+  inherited Destroy;
+end;
+
+procedure TRedundancyPeer.Drain;
+var
+  buf:array[0..4095] of Char;
+  n, p:LongInt;
+begin
+  while (FProc.Output<>nil) and (FProc.Output.NumBytesAvailable>0) do begin
+    n:=FProc.Output.Read(buf[0], SizeOf(buf));
+    if n<=0 then break;
+    FPending:=FPending+Copy(buf, 0, n);
+    repeat
+      p:=Pos(#10, FPending);
+      if p=0 then break;
+      FLines.Add(Trim(Copy(FPending, 1, p-1)));
+      Delete(FPending, 1, p);
+    until false;
+  end;
+end;
+
+procedure TRedundancyPeer.Send(const Cmd:String);
+var
+  s:String;
+begin
+  s:=Cmd+#10;
+  FProc.Input.Write(s[1], Length(s));
+end;
+
+function TRedundancyPeer.WaitLine(const Prefix:String; Ms:LongInt):String;
+var
+  t0:QWord;
+  i:LongInt;
+begin
+  t0:=GetTickCount64;
+  repeat
+    Drain;
+    for i:=0 to FLines.Count-1 do
+      if Copy(FLines[i], 1, Length(Prefix))=Prefix then begin
+        Result:=FLines[i];
+        //what came before it is consumed too: answers are read in order
+        while i>=0 do begin
+          FLines.Delete(0);
+          dec(i);
+        end;
+        exit;
+      end;
+    CheckSynchronize(5);
+  until GetTickCount64-t0>=QWord(Ms);
+  Result:='';
+end;
+
+function TRedundancyPeer.Ask(const Cmd, Prefix:String; Ms:LongInt):String;
+begin
+  Drain;
+  FLines.Clear;
+  Send(Cmd);
+  Result:=WaitLine(Prefix, Ms);
+end;
+
+procedure TRedundancyPeer.Kill;
+begin
+  if FProc.Running then
+    FProc.Terminate(9);
+  FProc.WaitOnExit;
+end;
+
+function TRedundancyPeer.Running:Boolean;
+begin
+  Result:=FProc.Running;
+end;
+
+end.

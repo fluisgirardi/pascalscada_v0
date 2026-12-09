@@ -31,7 +31,7 @@
     <Description Value="PascalSCADA main components"/>
     <License Value="LGPL v2.1 with linking exception"/>
     <Version Minor="8" Release="1"/>
-    <Files Count="124">
+    <Files Count="126">
       <Item1>
         <Filename Value="src\scada\MelsecDriver.pas"/>
         <UnitName Value="MelsecDriver"/>
@@ -528,6 +528,14 @@
         <Filename Value="src\scada\redundancyagent.pas"/>
         <UnitName Value="redundancyagent"/>
       </Item124>
+      <Item125>
+        <Filename Value="src\scada\redundancyauth.pas"/>
+        <UnitName Value="redundancyauth"/>
+      </Item125>
+      <Item126>
+        <Filename Value="src\scada\redundancylocaltransport.pas"/>
+        <UnitName Value="redundancylocaltransport"/>
+      </Item126>
     </Files>
     <CompatibilityMode Value="True"/>
     <RequiredPkgs Count="3">
