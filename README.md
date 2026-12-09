@@ -11,6 +11,9 @@ tags. Everything is also available from code when you need finer control.
 > <https://github.com/fluisgirardi/pascalscada>. Some recently added drivers —
 > in particular the CODESYS V3 symbol driver — are still marked as
 > **test-stage**; see [Experimental drivers](#experimental-drivers) below.
+> The trend curve viewer (`THMITrendViewer`) and its configuration dialog have
+> completed testing and are ready for production; see
+> [Trend curve viewer](#trend-curve-viewer).
 
 ## Features
 
@@ -23,7 +26,8 @@ tags. Everything is also available from code when you need finer control.
   `TPLCString`, `TPLCStruct`, `TTagBit` and `TNumericExprTag` work the same way
   regardless of the underlying driver.
 - **HMI component library.** Numeric and string displays, gauges, buttons,
-  sliders, alarms, recipe controls and security/user management.
+  sliders, alarms, recipe controls, security/user management and trend curves
+  (`THMITrendViewer`, test stage).
 - **Utilities.** Linear scaling, tag queues, a protocol logger, network
   mutexes and an OPC UA server.
 - **Cross-platform.** The runtime units are written in Object Pascal for FPC
@@ -177,8 +181,10 @@ table, avoiding manual transcription of addresses:
 
 - Website and "How to use" pages: <https://www.pascalscada.com>. Markdown
   sources live in `docs/site/en/` and `docs/site/pb/`.
-- A detailed **Chinese user manual** (covering the drivers, the Tag Builders
-  and the CODESYS V3 protocol) is distributed separately from this repository.
+- A detailed **Chinese user manual** (covering the drivers, the Tag Builders,
+  the CODESYS V3 protocol and chapter 33 on the trend curve viewer) is
+  distributed separately from this repository.
+- Trend curve viewer documentation (in-repo): `docs/trend_viewer_en.md`.
 - Ready-to-open Lazarus projects live in `examples/`, including
   `laz_modbus_tcp_example`, `laz_mqtt_console`, `laz_opcua_client`,
   `laz_s7commplus_structitems_gui`, `laz_linear_scalling` and many more.
@@ -197,6 +203,114 @@ for BOOL, INT, REAL and LREAL, but:
 
 Keep the test-stage label in mind and do not use this driver in production
 until wider coverage is confirmed.
+
+## Trend curve viewer
+
+`THMITrendViewer` and `THMITagArchive` add live trends and SQLite-backed
+history playback. Testing is complete (2026-12-07) and the components are
+**ready for production**. Early snapshots are tagged `trendviewer-test-stage`.
+
+- The chart is driven by a per-curve point collection: each sample appends
+  `(Now, Value)`, and the X-axis marks are bound to that same collection, so
+  every time label corresponds to a real sample instead of an evenly spaced
+  tick.
+- `SampleInterval` (ms) is the acquisition period, `TimeRange` (ms) is the
+  chart refresh period, and `MaxPoints` caps each collection with FIFO
+  overwrite. These three are independent.
+- `MaxPoints` limits only the in-memory chart collection. The SQLite archive
+  (`THMITagArchive`) grows without bound by default. Set `RetentionDays = N`
+  to keep just the last N days — the component deletes older rows
+  automatically (once at startup, then at most once per hour) — and/or
+  `MaxRowsPerTag = N` to keep only the newest N rows per tag. Both default to
+  0 (disabled), so existing projects behave exactly as before. `PurgeNow`
+  cleans immediately; `PurgeNow(True)` also runs SQLite `VACUUM` to return
+  freed pages to disk. `LastPurgeInfo` / `LastError` report the result. With
+  retention enabled SQLite reuses freed pages, so the file stops growing; it
+  only shrinks when `VACUUM` is run.
+- The Y axis is controlled by `AutoAxis` (default `True`, auto-scale to the
+  data), `AxisMin` (default 0) and `AxisMax` (default 100, used only when
+  `AutoAxis=False`). An invalid range (`AxisMax <= AxisMin`) falls back to
+  auto-scale instead of locking the chart to TAChart's `-1..1` degenerate
+  extent. These three can also be edited in the configuration dialog and are saved
+  to / restored from the INI.
+- Curves can be configured with **no code**: at design time through the
+  published `Curves` collection, or at runtime through the
+  configuration dialog (multi-select/batch add, custom colors, point styles,
+  apply-to-all, save/load INI). `AutoLoadConfig` restores the saved INI at
+  startup.
+- The toolbar uses five 24x24 icon buttons (no text captions, hover hints):
+  green play = live mode, clock = history mode, gear = curve configuration,
+  green down-arrow = export CSV, red "PDF" = save the current chart as a PDF.
+  Saving/reloading the curve configuration is done from the configuration
+  dialog (gear button), which offers "save / save as / load / open" for the INI
+  file; the duplicate save/reload buttons have been removed from the toolbar.
+  The icons are drawn in code from a 16-unit
+  base grid into a 24x24 `TImageList` at runtime (redrawn, not stretched, so
+  edges stay sharp), so no external image files are required. The whole top bar
+  has one shared 38px height and every control is placed at
+  `(bar height - control height) / 2`, so the icons and the date/time pickers
+  are vertically centered on the same line.
+- History queries are available directly from the toolbar: the start/end
+  fields are dropdown date/time pickers (seconds included), next to the
+  "Last 5 min" / "Last 1 hour" shortcuts and "Query >>" button
+  (`ShowHistoryBar=False` hides them). The same controls are also in the
+  configuration dialog. This adds a dependency on Lazarus' DateTimeCtrls
+  package in `pascalscada_hmi.lpk`.
+- **Seamless live/history switching**: each curve keeps two independent
+  collections — the live acquisition collection (`Source`) and a
+  history/frozen collection (`HistSource`). Switching mode only re-binds the
+  series' data source; nothing is copied or cleared. Clicking the clock button
+  **freezes the chart on the frame you were looking at** (a snapshot of the
+  live collection) without querying the archive, while acquisition keeps
+  running in the background. Clicking "Query >>" then replaces the display with
+  archive rows. Clicking the play button switches back to the live collection,
+  which already contains every sample taken while you were in history mode —
+  so the curve is **continuous, with no gap** when you return. The archive
+  component has its own timer and keeps writing regardless of the viewer's mode.
+  While staying in history mode the live collection is still trimmed to
+  `MaxPoints` (FIFO), so it cannot grow without bound.
+- In history mode the chart has mouse interaction (TAChart toolset, enabled
+  only in history mode): mouse wheel zooms the time axis around the cursor
+  (up = zoom in, ~20% per notch), left-drag zooms to a selection rectangle,
+  right-drag pans horizontally, and double-click restores the full query
+  range. Only the X (time) axis is zoomed/panned — Y-axis ticks stay unchanged.
+  These gestures change the current view only; they do not re-query the
+  archive, so use the start/end pickers + "Query >>" to see other time ranges.
+  A new query or `ZoomTo` restores the full data range, and switching back to
+  live mode clears any history zoom.
+- Export and save are separate, non-conflicting actions: the green down-arrow
+  calls `ExportCSV` (curve **data** → UTF-8 CSV), while `SaveConfig` (curve
+  **configuration** → INI) is called from the configuration dialog's
+  "save / save as" buttons or directly from code. Defaults are
+  `<exe>.trend.csv` and `<exe>.trend.ini`, so one never overwrites the other.
+  `ExportCSV` now exports the data currently shown by each curve in **both**
+  modes (live samples, the frozen snapshot, or the last history query — always
+  the collection the series is currently bound to): a Save-As dialog picks the
+  target, timestamps from all
+  curves are merged into one column (1.5 ms tolerance, missing values blank),
+  numbers always use a dot decimal separator, and a UTF-8 BOM keeps non-ASCII
+  titles readable in Excel. A status-bar line plus a result dialog confirm the
+  export (the config dialog reports save/load results in its info bar); calling
+  `ExportCSV('out.csv')` from code skips the dialogs for batch use.
+- The red PDF button (`ExportPDF`) saves the **currently displayed chart** —
+  axes, ticks, legend and curves, including any history zoom — as a one-page
+  PDF. A Save-As dialog picks the filename; the chart is rendered with
+  `TChart.SaveToImage` and embedded losslessly (zlib / FlateDecode), so no PDF
+  component package or external tool is required. A small ASCII header line
+  records mode, time and curve count (the chart labels come from the rendered
+  chart bitmap itself). `ExportPDF('out.pdf')` from code skips the dialogs.
+- Documentation: `docs/trend_viewer_en.md`.
+
+Y-axis resolution is configurable through `AxisStep` (tick interval; 0 = auto)
+and `AxisDecimals` (label decimals; -1 = auto) — both available in the
+object inspector, the configuration dialog and the INI file.
+
+Known limits: no extreme long-run / many-curve stress test (self-test at your
+own scale); history mode needs `sqlite3.dll` next to the application exe only
+(the IDE itself does not need it — `pascalscada_hmi.lpk` has no `sqlite3laz`
+dependency); INI writes can fail on restricted directories (the dialog reports
+the error), and whether the saved config is auto-loaded at startup is governed
+by `AutoLoadConfig` (default False). See chapter 33 of the user manual.
 
 ## License
 

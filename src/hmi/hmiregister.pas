@@ -39,6 +39,7 @@ uses
   HMI_Draw_Valves, HMIBasicEletricMotor, hmi_draw_flow_valve,
   hmi_draw_flow_pump, hmi_draw_basic_vector_control, HMIBandeja,
   CentralUserManagement, TagLinkedSeriesSource, HMIRecipe, HMIRecipeButton, HMIRecipeActions,
+  hmitagarchive, hmitrendviewer,
   {$IFEND}
 
   {$IFDEF FPC}
@@ -117,7 +118,9 @@ begin
                                            THMIEventLogger,
                                            THMIAlarmLogger,
                                            THMIS7PlusAlarmLogger,
-                                           TTagLinkedSeriesSource]);
+                                           TTagLinkedSeriesSource,
+                                           THMITagArchive,
+                                           THMITrendViewer]);
   {$IFEND}
   //RegisterComponents(strControlsPallete,  [THMIButton]);
 
