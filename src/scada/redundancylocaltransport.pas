@@ -505,6 +505,18 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF UNIX}
+const
+  PS_FD_CLOEXEC = 1; //FD_CLOEXEC, the same on every POSIX system (not declared by the Linux RTL)
+{$ENDIF}
+
+//a child process (a session, the dbus-daemon a session starts...) must not keep it: a
+//listener left open in a process that never accepts takes the group away for good
+procedure CloseOnExec(fd:cint);
+begin
+  if fd>=0 then fpfcntl(fd, F_SETFD, PS_FD_CLOEXEC);
+end;
+
 function MakeAddress(const Group:String; out Addr:sockaddr_un; out Len:TSockLen):Boolean;
 var
   name:String;
@@ -580,6 +592,7 @@ begin
     if Terminated then break;
     fd:=fpaccept(FListener.FSock, nil, nil);
     if fd<0 then continue;
+    CloseOnExec(fd);
     if not (FListener.FAllowOthers or PeerIsSameUser(fd)) then begin
       CloseSocket(fd);
       continue;
@@ -636,6 +649,7 @@ begin
   path:=StrPas(@addr.sun_path[0]);
   lockFd:=fpOpen(ChangeFileExt(path, '.lock'), O_RDWR or O_CREAT, &600);
   if lockFd<0 then exit;
+  CloseOnExec(lockFd);
   if fpFlock(lockFd, LOCK_EX or LOCK_NB)<>0 then begin
     fpClose(lockFd);
     exit;
@@ -648,6 +662,7 @@ begin
     if lockFd>=0 then fpClose(lockFd);
     exit;
   end;
+  CloseOnExec(s);
   if (fpbind(s, psockaddr(@addr), len)<>0) or (fplisten(s, 16)<>0) then begin
     CloseSocket(s);
     if lockFd>=0 then fpClose(lockFd);
@@ -671,17 +686,41 @@ end;
 function TLocalRedundancyTransport.Connect(const Group:String; AllowOtherUsers:Boolean):TRedundancyChannel;
 var
   addr:sockaddr_un;
-  len:TSockLen;
-  s:cint;
+  len, errLen:TSockLen;
+  s, flags, err:cint;
+  ok:Boolean;
+  fds:TFDSet;
+  tv:TTimeVal;
 begin
   Result:=nil;
   if not MakeAddress(Group, addr, len) then exit;
   s:=fpsocket(AF_UNIX, SOCK_STREAM, 0);
   if s<0 then exit;
+  CloseOnExec(s);
+  //not blocking: a master that does not accept (its queue is full) must not hold the
+  //election thread in connect forever; it is tried again on the next round
+  flags:=fpfcntl(s, F_GETFL);
+  fpfcntl(s, F_SETFL, flags or O_NONBLOCK);
   if fpconnect(s, psockaddr(@addr), len)<>0 then begin
-    CloseSocket(s);
-    exit;
+    ok:=false;
+    if fpgeterrno=ESysEINPROGRESS then begin
+      fpFD_ZERO(fds);
+      fpFD_SET(s, fds);
+      tv.tv_sec:=1;
+      tv.tv_usec:=0;
+      if fpSelect(s+1, nil, @fds, nil, @tv)=1 then begin
+        err:=1;
+        errLen:=SizeOf(err);
+        fpgetsockopt(s, SOL_SOCKET, SO_ERROR, @err, @errLen);
+        ok:=err=0;
+      end;
+    end;
+    if not ok then begin
+      CloseSocket(s);
+      exit;
+    end;
   end;
+  fpfcntl(s, F_SETFL, flags);
   //a master of another user (one that took the name first) is not ours to follow
   if not (AllowOtherUsers or PeerIsSameUser(s)) then begin
     CloseSocket(s);

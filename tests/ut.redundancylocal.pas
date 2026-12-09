@@ -35,7 +35,8 @@ uses
   Classes, SysUtils, fpcunit, testregistry, syncobjs, Math,
   Tag, ProtocolTypes, ProtocolDriver, PLCTagNumber,
   redundancytypes, redundancyauth, redundancylocaltransport,
-  testsupport.reddriver, testsupport.redundancypeer;
+  testsupport.reddriver, testsupport.redundancypeer
+  {$IFDEF UNIX}, Process, BaseUnix, Sockets{$ENDIF};
 
 type
 
@@ -73,6 +74,10 @@ type
     procedure FramesArriveWholeAndInOrder;
     procedure WhatIsSentBeforeACloseStillArrives;
     procedure ClosingOneEndTellsTheOther;
+    {$IFDEF UNIX}
+    procedure AChildProcessDoesNotKeepTheGroup;
+    procedure AMasterThatDoesNotAcceptDoesNotHoldTheConnect;
+    {$ENDIF}
   end;
 
   { TTestRedundancyProcesses }
@@ -290,6 +295,106 @@ procedure TTestLocalTransport.WithNoMasterThereIsNothingToConnectTo;
 begin
   AssertNull(LocalRedundancyTransport.Connect(FGroup, false));
 end;
+
+{$IFDEF UNIX}
+//a program that starts other programs (lazWebDesktop: its sessions, their dbus-daemon)
+//must not hand them the group's listener: they never accept, nobody could take it again
+procedure TTestLocalTransport.AChildProcessDoesNotKeepTheGroup;
+var
+  l:TRedundancyListener;
+  child:TProcess;
+begin
+  l:=LocalRedundancyTransport.TryListen(FGroup, @Accept, false);
+  AssertNotNull('taken', l);
+  child:=TProcess.Create(nil);
+  try
+    child.Executable:='/bin/sleep';
+    child.Parameters.Add('10');
+    child.Execute;
+    l.Free;
+    l:=LocalRedundancyTransport.TryListen(FGroup, @Accept, false);
+    AssertNotNull('taken again while the child still runs', l);
+    l.Free;
+  finally
+    child.Terminate(0);
+    child.Free;
+  end;
+end;
+
+type
+  TConnectThread = class(TThread)
+  public
+    Group:String;
+    Done:TEvent;
+    Channels:array[1..4] of TRedundancyChannel;
+    Connected:LongInt;
+    procedure Execute; override;
+  end;
+
+procedure TConnectThread.Execute;
+var
+  i:LongInt;
+  ch:TRedundancyChannel;
+begin
+  for i:=1 to 4 do begin
+    //kept open: they stay in the queue of the master that does not accept
+    ch:=LocalRedundancyTransport.Connect(Group, false);
+    Channels[i]:=ch;
+    if ch<>nil then Inc(Connected);
+  end;
+  Done.SetEvent;
+end;
+
+//something holds the group's name and never accepts (its queue fills): the connect
+//of a follower fails and the election goes on instead of waiting there forever
+procedure TTestLocalTransport.AMasterThatDoesNotAcceptDoesNotHoldTheConnect;
+var
+  s:cint;
+  addr:sockaddr_un;
+  name:String;
+  len:TSockLen;
+  t:TConnectThread;
+  done:TEvent;
+  finished:Boolean;
+  i:LongInt;
+begin
+  finished:=false;
+  name:=TLocalRedundancyTransport.EndpointName(FGroup);
+  FillChar(addr, SizeOf(addr), 0);
+  addr.sun_family:=AF_UNIX;
+  if name[1]='@' then begin
+    Move(name[2], addr.sun_path[1], Length(name)-1);
+    len:=SizeOf(addr.sun_family)+Length(name);
+  end else begin
+    fpUnlink(name);
+    Move(name[1], addr.sun_path[0], Length(name));
+    len:=SizeOf(addr);
+  end;
+  s:=fpsocket(AF_UNIX, SOCK_STREAM, 0);
+  AssertTrue('socket', s>=0);
+  done:=TEvent.Create(nil, true, false, '');
+  t:=TConnectThread.Create(true);
+  try
+    AssertEquals('bind', 0, fpbind(s, psockaddr(@addr), len));
+    AssertEquals('listen', 0, fplisten(s, 0));
+    t.Group:=FGroup;
+    t.Done:=done;
+    t.Start;
+    finished:=done.WaitFor(10000)=wrSignaled;
+    AssertTrue('the connects returned', finished);
+    AssertTrue('a full queue is not a connection', t.Connected<4);
+  finally
+    CloseSocket(s);
+    if name[1]<>'@' then fpUnlink(name);
+    if finished then begin
+      t.WaitFor;
+      for i:=1 to 4 do t.Channels[i].Free;
+      t.Free;
+      done.Free;
+    end;
+  end;
+end;
+{$ENDIF}
 
 procedure TTestLocalTransport.FramesArriveWholeAndInOrder;
 var

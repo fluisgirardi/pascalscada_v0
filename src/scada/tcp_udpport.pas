@@ -260,7 +260,8 @@ type
 
 implementation
 
-uses hsstrings, dateutils, sysutils, hsutils, math, pscadalog;
+uses hsstrings, dateutils, sysutils, hsutils, math, pscadalog
+  {$IFDEF UNIX}, BaseUnix{$ENDIF};
 
 { TConnectThread }
 
@@ -957,6 +958,11 @@ begin
       RefreshLastOSError;
       exit;
     end;
+    {$IFDEF UNIX}
+    //a child process (e.g. a session started by this program) must not keep
+    //the device connection open after this process closes it or dies
+    fpfcntl(ASocket, F_SETFD, 1 {FD_CLOEXEC, not declared by the Linux RTL});
+    {$ENDIF}
     {$ELSE}
     //WINDOWS
     ASocket :=   Socket(PF_INET, sockType, sockProto);
@@ -965,6 +971,8 @@ begin
       RefreshLastOSError;
       exit;
     end;
+    //a child process must not keep the device connection open
+    SetHandleInformation(THandle(ASocket), HANDLE_FLAG_INHERIT, 0);
     {$IFEND}
     MustCloseSocket:=true;
 

@@ -409,6 +409,27 @@ begin
   {$ENDIF}
 end;
 
+{$IFDEF UNIX}
+const
+  PS_FD_CLOEXEC = 1; //FD_CLOEXEC, the same on every POSIX system (not declared by the Linux RTL)
+{$ENDIF}
+
+{$IFDEF WINDOWS}
+function RdSetHandleInformation(hObject:THandle; dwMask, dwFlags:LongWord):LongBool; stdcall;
+  external 'kernel32' name 'SetHandleInformation';
+{$ENDIF}
+
+//a child process must not keep it (a gateway port or a peer held open by someone else)
+procedure NetNoInherit(s:TNetSocket);
+begin
+  if s=NoSocket then exit;
+  {$IFDEF WINDOWS}
+  RdSetHandleInformation(THandle(s), 1 {HANDLE_FLAG_INHERIT}, 0);
+  {$ELSE}
+  fpfcntl(s, F_SETFD, PS_FD_CLOEXEC);
+  {$ENDIF}
+end;
+
 procedure NetBlocking(s:TNetSocket; Blocking:Boolean);
 {$IFDEF WINDOWS}
 var
@@ -479,6 +500,7 @@ begin
   s:=fpsocket(AF_INET, SOCK_STREAM, 0);
   {$ENDIF}
   if s=NoSocket then exit;
+  NetNoInherit(s);
   FillChar(addr, SizeOf(addr), 0);
   addr.sin_family:=AF_INET;
   addr.sin_port:=htons(Port);
@@ -533,6 +555,7 @@ begin
   s:=fpsocket(AF_INET, SOCK_STREAM, 0);
   {$ENDIF}
   if s=NoSocket then exit;
+  NetNoInherit(s);
   one:=1;
   {$IFDEF WINDOWS}
   //no other process may take the port while it is ours
@@ -563,8 +586,10 @@ begin
   {$ELSE}
   Result:=fpaccept(s, nil, nil);
   {$ENDIF}
-  if Result<>NoSocket then
+  if Result<>NoSocket then begin
+    NetNoInherit(Result);
     NetOptions(Result);
+  end;
 end;
 
 function NetWriteAll(s:TNetSocket; Buf:PByte; Count:LongInt):Boolean;
