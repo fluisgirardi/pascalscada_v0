@@ -123,11 +123,14 @@ type
     FGroup:String;
     FRequestTimeout:Cardinal;
     FRetryInterval:Cardinal;
+    FPreemptDelay:Cardinal;
+    FSharedSecret:String;
     FTransport:TRedundancyTransport;
     FOnChange:TNotifyEvent;
     procedure SetGroup(AValue:String);
     procedure SetMode(AValue:TRedundancyMode);
     procedure SetTransport(AValue:TRedundancyTransport);
+    procedure SetSharedSecret(AValue:String);
     procedure Changed;
   protected
     function  GetOwner:TPersistent; override;
@@ -147,6 +150,12 @@ type
     {$ENDIF}
     function  EffectiveGroup:String;
     {$IFDEF PORTUGUES}
+    //: O segredo em uso: a variavel de ambiente PASCALSCADA_REDUNDANCY_SECRET, se houver, ou SharedSecret.
+    {$ELSE}
+    //: The secret in use: the PASCALSCADA_REDUNDANCY_SECRET environment variable, if set, or SharedSecret.
+    {$ENDIF}
+    function  EffectiveSecret:String;
+    {$IFDEF PORTUGUES}
     //: Transporte usado para eleger e falar com o mestre (nil: o padrao).
     {$ELSE}
     //: Transport used to elect and talk to the master (nil: the default one).
@@ -160,6 +169,34 @@ type
     property RequestTimeout:Cardinal read FRequestTimeout write FRequestTimeout default 5000;
     //: ms between two attempts to find (or become) the master.
     property RetryInterval:Cardinal read FRetryInterval write FRetryInterval default 200;
+    {$IFDEF PORTUGUES}
+    {:
+    rmPreferMaster: por quanto tempo (ms) este driver segue o mestre antes de
+    pedir para ele passar o papel (o tempo para o processo se estabilizar).
+    }
+    {$ELSE}
+    {:
+    rmPreferMaster: for how long (ms) this driver follows the master before
+    asking it to hand the role over (time for the process to settle).
+    }
+    {$ENDIF}
+    property PreemptDelay:Cardinal read FPreemptDelay write FPreemptDelay default 2000;
+    {$IFDEF PORTUGUES}
+    {:
+    Segredo do grupo. Vazio: so' processos do mesmo usuario do sistema formam
+    o grupo. Com segredo: mestre e seguidor provam um ao outro que o conhecem
+    (HMAC-SHA256 sobre desafios aleatorios; o segredo nunca trafega) e
+    processos de outros usuarios podem participar.
+    }
+    {$ELSE}
+    {:
+    Secret of the group. Empty: only processes of the same system user make
+    the group. With a secret: master and follower prove to each other that
+    they know it (HMAC-SHA256 over random challenges; the secret never goes
+    on the wire) and processes of other users may take part.
+    }
+    {$ENDIF}
+    property SharedSecret:String read FSharedSecret write SetSharedSecret;
   end;
 
   //////////////////////////////////////////////////////////////////////////////
@@ -226,8 +263,19 @@ type
   {$ENDIF}
   TRedundancyTransport = class(TComponent)
   public
-    function TryListen(const Group:String; OnAccept:TRedundancyAcceptEvent):TRedundancyListener; virtual; abstract;
-    function Connect(const Group:String):TRedundancyChannel; virtual; abstract;
+    {$IFDEF PORTUGUES}
+    //: AllowOtherUsers: aceita seguidores de outros usuarios do sistema (so' com segredo).
+    {$ELSE}
+    //: AllowOtherUsers: accepts followers of other users of the system (only with a secret).
+    {$ENDIF}
+    function TryListen(const Group:String; OnAccept:TRedundancyAcceptEvent;
+                       AllowOtherUsers:Boolean):TRedundancyListener; virtual; abstract;
+    {$IFDEF PORTUGUES}
+    //: AllowOtherUsers: aceita um mestre de outro usuario do sistema (so' com segredo).
+    {$ELSE}
+    //: AllowOtherUsers: accepts a master of another user of the system (only with a secret).
+    {$ENDIF}
+    function Connect(const Group:String; AllowOtherUsers:Boolean):TRedundancyChannel; virtual; abstract;
   end;
 
   //////////////////////////////////////////////////////////////////////////////
@@ -250,6 +298,13 @@ const
   rmsgReadReq        = 11; //u32 req id, u8 sync, tagrec
   rmsgReadReply      = 12; //u32 req id, u8 result, doubles
   rmsgSubscribeError = 13; //u32 sub id, u8 result, str reason
+  rmsgChallenge      = 14; //master -> follower, first frame: u16 version, str nonce
+  rmsgHandover       = 15; //master -> follower: u8 1 = you are the one taking over
+
+  //Hello flags
+  rhfPreferMaster    = 1;
+
+  //HMAC proofs: 'F'+master nonce+follower nonce+group (follower), 'M'+follower nonce+master nonce+group (master)
 
 type
   ERedundancyFrame = class(Exception);
@@ -270,6 +325,7 @@ type
     procedure I32(v:LongInt);
     procedure F64(v:Double);
     procedure Str(const v:AnsiString);
+    procedure Bin(const v:TBytes);
     procedure Doubles(const v:TArrayOfDouble);
     procedure TagRec(const tr:TTagRec);
     function  Frame:TBytes;
@@ -292,6 +348,7 @@ type
     function  I32:LongInt;
     function  F64:Double;
     function  Str:AnsiString;
+    function  Bin:TBytes;
     function  Doubles:TArrayOfDouble;
     function  TagRec:TTagRec;
     function  AtEnd:Boolean;
@@ -299,6 +356,7 @@ type
 
 const
   RedundancyEnvVar = 'PASCALSCADA_REDUNDANCY';
+  RedundancySecretEnvVar = 'PASCALSCADA_REDUNDANCY_SECRET';
 
 {$IFDEF PORTUGUES}
 {:
@@ -358,6 +416,7 @@ begin
   FMode:=rmDisabled;
   FRequestTimeout:=5000;
   FRetryInterval:=200;
+  FPreemptDelay:=2000;
 end;
 
 function TDriverRedundancy.GetOwner:TPersistent;
@@ -372,6 +431,8 @@ begin
     FGroup:=TDriverRedundancy(Source).FGroup;
     FRequestTimeout:=TDriverRedundancy(Source).FRequestTimeout;
     FRetryInterval:=TDriverRedundancy(Source).FRetryInterval;
+    FPreemptDelay:=TDriverRedundancy(Source).FPreemptDelay;
+    FSharedSecret:=TDriverRedundancy(Source).FSharedSecret;
     FTransport:=TDriverRedundancy(Source).FTransport;
     Changed;
   end else
@@ -395,6 +456,19 @@ begin
   if FGroup=AValue then exit;
   FGroup:=AValue;
   Changed;
+end;
+
+procedure TDriverRedundancy.SetSharedSecret(AValue:String);
+begin
+  if FSharedSecret=AValue then exit;
+  FSharedSecret:=AValue;
+  Changed;
+end;
+
+function TDriverRedundancy.EffectiveSecret:String;
+begin
+  Result:=GetEnvironmentVariable(RedundancySecretEnvVar);
+  if Result='' then Result:=FSharedSecret;
 end;
 
 procedure TDriverRedundancy.SetTransport(AValue:TRedundancyTransport);
@@ -490,6 +564,15 @@ begin
   if Length(v)=0 then exit;
   Need(Length(v));
   Move(v[1], FData[FLen], Length(v));
+  inc(FLen, Length(v));
+end;
+
+procedure TRedundancyFrameWriter.Bin(const v:TBytes);
+begin
+  U32(Length(v));
+  if Length(v)=0 then exit;
+  Need(Length(v));
+  Move(v[0], FData[FLen], Length(v));
   inc(FLen, Length(v));
 end;
 
@@ -591,6 +674,18 @@ begin
   SetLength(Result, n);
   if n>0 then
     Move(FData[FPos], Result[1], n);
+  inc(FPos, n);
+end;
+
+function TRedundancyFrameReader.Bin:TBytes;
+var
+  n:LongWord;
+begin
+  n:=U32;
+  Need(LongInt(n));
+  SetLength(Result, n);
+  if n>0 then
+    Move(FData[FPos], Result[0], n);
   inc(FPos, n);
 end;
 

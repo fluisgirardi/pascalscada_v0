@@ -209,9 +209,26 @@ begin
 end;
 
 destructor TScanThread.Destroy;
+var
+  PMsg:TMSMsg;
+  multi:PScanMultiReqRec;
+  i:LongInt;
 begin
   Terminate;
   FreeAndNil(FWaitToWrite);
+  //requests still queued (posted while the driver was going away) die with the thread
+  if FSpool<>nil then
+    while FSpool.PeekMessage(PMsg, PSM_TAGSCANWRITE, PSM_TAGSCANMULTIWRITE, true) do
+      case PMsg.MsgID of
+        PSM_TAGSCANWRITE, PSM_SINGLESCANREAD:
+          Dispose(PScanReqRec(PMsg.wParam));
+        PSM_TAGSCANMULTIWRITE: begin
+          multi:=PScanMultiReqRec(PMsg.wParam);
+          for i:=0 to High(multi^.Requests) do
+            Dispose(multi^.Requests[i]);
+          Dispose(multi);
+        end;
+      end;
   FreeAndNil(FSpool);
   inherited Destroy;
 end;

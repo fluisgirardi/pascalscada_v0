@@ -71,8 +71,9 @@ type
   //: Elects and connects within the process. Every instance shares one table of groups.
   TMemoryRedundancyTransport = class(TRedundancyTransport)
   public
-    function TryListen(const Group:String; OnAccept:TRedundancyAcceptEvent):TRedundancyListener; override;
-    function Connect(const Group:String):TRedundancyChannel; override;
+    function TryListen(const Group:String; OnAccept:TRedundancyAcceptEvent;
+                       AllowOtherUsers:Boolean):TRedundancyListener; override;
+    function Connect(const Group:String; AllowOtherUsers:Boolean):TRedundancyChannel; override;
   end;
 
 {$IFDEF PORTUGUES}
@@ -299,7 +300,8 @@ end;
 
 { TMemoryRedundancyTransport }
 
-function TMemoryRedundancyTransport.TryListen(const Group:String; OnAccept:TRedundancyAcceptEvent):TRedundancyListener;
+function TMemoryRedundancyTransport.TryListen(const Group:String; OnAccept:TRedundancyAcceptEvent;
+  AllowOtherUsers:Boolean):TRedundancyListener;
 var
   l:TMemoryListener;
 begin
@@ -316,7 +318,7 @@ begin
   end;
 end;
 
-function TMemoryRedundancyTransport.Connect(const Group:String):TRedundancyChannel;
+function TMemoryRedundancyTransport.Connect(const Group:String; AllowOtherUsers:Boolean):TRedundancyChannel;
 var
   i:LongInt;
   l:TMemoryListener;

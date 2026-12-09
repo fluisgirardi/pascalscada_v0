@@ -117,9 +117,13 @@ type
     FChannel:TRedundancyChannel;
     FWelcomed:Boolean;
     FDetached:Boolean;  //the agent dropped it; guarded by the agent's master lock
+    FNonce:TBytes;      //the challenge sent to this follower
+    FPreferred:Boolean; //it wants to be the master (rmPreferMaster)
+    FWelcomedAt:QWord;
     FSubs:specialize TObjectDictionary<LongWord, TPeerSub>;
     procedure HandleFrame(Sender:TRedundancyChannel; const Frame:TBytes);
     procedure HandleClosed(Sender:TObject);
+    procedure Hello(var r:TRedundancyFrameReader);
     procedure Subscribe(var r:TRedundancyFrameReader);
     procedure Unsubscribe(SubId:LongWord);
     procedure DoWrite(var r:TRedundancyFrameReader);
@@ -159,10 +163,13 @@ type
     FMode:TRedundancyMode;
     FGroup:String;
     FTransport:TRedundancyTransport;
-    FRequestTimeout, FRetryInterval:Cardinal;
+    FRequestTimeout, FRetryInterval, FPreemptDelay:Cardinal;
+    FSecret:String;
+    FHoldOffUntil:QWord;   //no TryListen before it (a handover is in progress); FFollowLock
     //what the current role was elected with
     FActiveGroup:String;
     FActiveTransport:TRedundancyTransport;
+    FActiveSecret:String;
 
     //follower side, guarded by FFollowLock
     FFollowLock:TCriticalSection;
@@ -173,6 +180,9 @@ type
     FLinkUp:Boolean;
     FNextSubId, FNextReqId:LongWord;
     FWelcome:TEvent;
+    FChallenge:TEvent;
+    FMasterNonce:TBytes;
+    FMasterProof:TBytes;
     FRejected:Boolean;
     FRejectReason:String;
 
@@ -191,6 +201,9 @@ type
     procedure LeaveMaster;
     procedure LeaveFollower(const Why:String);
     function  ConnectAsFollower(Transport:TRedundancyTransport; const Group:String):Boolean;
+    procedure CheckHandover;
+    function  HoldOffTime:Cardinal;
+    function  Proof(Kind:Char; const First, Second:TBytes; const Group:String):TBytes;
     procedure BecomeMaster(aListener:TRedundancyListener);
     procedure SetDriverRole(Role:TRedundancyRole);
     procedure Log(const Msg:String);
@@ -265,7 +278,7 @@ procedure RegisterRedundancyTagClass(aClass:TComponentClass);
 implementation
 
 uses TypInfo, Math, PLCTag, PLCTagNumber, PLCBlock, PLCStruct, PLCString, pscadalog,
-  redundancymemtransport;
+  redundancylocaltransport, redundancyauth;
 
 type
   TProtocolDriverAccess = class(TProtocolDriver);
@@ -382,7 +395,7 @@ begin
   try
     //as if streamed: setters that check one property against another (MinValue/MaxValue)
     //accept any order while loading, and Loaded finishes the tag the usual way
-    TComponentAccess(Result).Loading;
+    TComponentAccess(TComponent(Result)).Loading;
     for i:=0 to Props.Count-1 do begin
       name:=Props.Names[i];
       v:=Props.ValueFromIndex[i];
@@ -404,7 +417,7 @@ begin
           SetStrProp(Result, p, v);
       end;
     end;
-    TComponentAccess(Result).Loaded;
+    TComponentAccess(TComponent(Result)).Loaded;
   except
     Result.Free;
     raise;
@@ -497,42 +510,69 @@ begin
   FAgent.FWake.SetEvent;  //the agent thread drops it
 end;
 
+procedure TMasterPeer.Hello(var r:TRedundancyFrameReader);
+var
+  w:TRedundancyFrameWriter;
+  version:Word;
+  cls, group, secret, why:String;
+  flags:Byte;
+  nonceF, proofF:TBytes;
+begin
+  version:=r.U16;
+  cls:=r.Str;
+  group:=r.Str;
+  flags:=r.U8;
+  nonceF:=r.Bin;
+  proofF:=r.Bin;
+  FAgent.FCfgLock.Enter;
+  try
+    secret:=FAgent.FSecret;
+  finally
+    FAgent.FCfgLock.Leave;
+  end;
+
+  why:='';
+  if version<>RedundancyProtocolVersion then
+    why:=Format('protocol version %d, the master speaks %d', [version, RedundancyProtocolVersion])
+  else if not SameText(cls, FAgent.FDriver.ClassName) then
+    why:=Format('the master is a %s, not a %s', [FAgent.FDriver.ClassName, cls])
+  else if (secret<>'') and
+          not RedundancySameBytes(proofF, FAgent.Proof('F', FNonce, nonceF, group)) then
+    why:='wrong secret';
+  if why<>'' then begin
+    FAgent.Log('a follower was refused: '+why);
+    w.Init(rmsgReject);
+    w.Str(why);
+    FChannel.Send(w.Frame);
+    FChannel.Close;  //the reject goes out before the channel ends
+    exit;
+  end;
+
+  FAgent.FMasterLock.Enter;
+  try
+    FWelcomed:=true;
+    FPreferred:=(flags and rhfPreferMaster)<>0;
+    FWelcomedAt:=GetTickCount64;
+  finally
+    FAgent.FMasterLock.Leave;
+  end;
+  w.Init(rmsgWelcome);
+  w.U16(RedundancyProtocolVersion);
+  if secret<>'' then
+    w.Bin(FAgent.Proof('M', nonceF, FNonce, group))
+  else
+    w.Bin(nil);
+  FChannel.Send(w.Frame);
+end;
+
 procedure TMasterPeer.HandleFrame(Sender:TRedundancyChannel; const Frame:TBytes);
 var
   r:TRedundancyFrameReader;
-  w:TRedundancyFrameWriter;
-  version:Word;
-  cls, group:String;
 begin
   r.Init(Frame);
   try
     case r.MsgType of
-      rmsgHello: begin
-        version:=r.U16;
-        cls:=r.Str;
-        group:=r.Str;
-        if version<>RedundancyProtocolVersion then begin
-          w.Init(rmsgReject);
-          w.Str(Format('protocol version %d, the master speaks %d', [version, RedundancyProtocolVersion]));
-          FChannel.Send(w.Frame);
-          FChannel.Close;
-        end else if not SameText(cls, FAgent.FDriver.ClassName) then begin
-          w.Init(rmsgReject);
-          w.Str(Format('the master is a %s, not a %s', [FAgent.FDriver.ClassName, cls]));
-          FChannel.Send(w.Frame);
-          FChannel.Close;
-        end else begin
-          FAgent.FMasterLock.Enter;
-          try
-            FWelcomed:=true;
-          finally
-            FAgent.FMasterLock.Leave;
-          end;
-          w.Init(rmsgWelcome);
-          w.U16(RedundancyProtocolVersion);
-          FChannel.Send(w.Frame);
-        end;
-      end;
+      rmsgHello:         Hello(r);
       rmsgSubscribe:     Subscribe(r);
       rmsgUnsubscribe:   Unsubscribe(r.U32);
       rmsgWriteReq:      DoWrite(r);
@@ -692,6 +732,7 @@ begin
   FDriver:=aDriver;
   FWake:=TEvent.Create(nil, false, false, '');
   FWelcome:=TEvent.Create(nil, true, false, '');
+  FChallenge:=TEvent.Create(nil, true, false, '');
   FCfgLock:=TCriticalSection.Create;
   FFollowLock:=TCriticalSection.Create;
   FMasterLock:=TCriticalSection.Create;
@@ -719,6 +760,7 @@ begin
   FFollowLock.Free;
   FCfgLock.Free;
   FWelcome.Free;
+  FChallenge.Free;
   FWake.Free;
   inherited Destroy;
 end;
@@ -740,9 +782,11 @@ begin
     FGroup:=cfg.EffectiveGroup;
     FTransport:=cfg.Transport;
     if FTransport=nil then
-      FTransport:=MemoryRedundancyTransport;
+      FTransport:=LocalRedundancyTransport;
+    FSecret:=cfg.EffectiveSecret;
     FRequestTimeout:=cfg.RequestTimeout;
     FRetryInterval:=cfg.RetryInterval;
+    FPreemptDelay:=cfg.PreemptDelay;
     if FRetryInterval<10 then FRetryInterval:=10;
     FCfgChanged:=true;
   finally
@@ -798,7 +842,9 @@ begin
     asMaster: begin
       DropClosedPeers;
       PushValues;
-      FWake.WaitFor(FPushInterval);
+      CheckHandover;
+      if FState=asMaster then
+        FWake.WaitFor(FPushInterval);
     end;
     asFollower: begin
       FFollowLock.Enter;
@@ -819,7 +865,7 @@ end;
 procedure TRedundancyAgent.ApplySettings;
 var
   mode:TRedundancyMode;
-  group:String;
+  group, secret:String;
   transport:TRedundancyTransport;
 begin
   FCfgLock.Enter;
@@ -827,6 +873,7 @@ begin
     mode:=FMode;
     group:=FGroup;
     transport:=FTransport;
+    secret:=FSecret;
     FCfgChanged:=false;
   finally
     FCfgLock.Leave;
@@ -834,6 +881,7 @@ begin
 
   if (FState in [asMaster, asFollower]) and
      ((mode=rmDisabled) or (group<>FActiveGroup) or (transport<>FActiveTransport) or
+      (secret<>FActiveSecret) or
       ((mode=rmFollowerOnly) and (FState=asMaster))) then begin
     Log('settings changed, leaving the role');
     LeaveRole;
@@ -851,33 +899,122 @@ end;
 procedure TRedundancyAgent.Elect;
 var
   mode:TRedundancyMode;
-  group:String;
+  group, secret:String;
   transport:TRedundancyTransport;
   l:TRedundancyListener;
+  holdOff:Boolean;
 begin
   FCfgLock.Enter;
   try
     mode:=FMode;
     group:=FGroup;
     transport:=FTransport;
+    secret:=FSecret;
   finally
     FCfgLock.Leave;
   end;
+  FFollowLock.Enter;
+  try
+    holdOff:=GetTickCount64<FHoldOffUntil;
+  finally
+    FFollowLock.Leave;
+  end;
+  FActiveGroup:=group;
+  FActiveTransport:=transport;
+  FActiveSecret:=secret;
 
-  if mode<>rmFollowerOnly then begin
-    l:=transport.TryListen(group, @AcceptPeer);
+  //during a handover only the chosen one takes the group; the others look for it
+  if (mode<>rmFollowerOnly) and not holdOff then begin
+    l:=transport.TryListen(group, @AcceptPeer, secret<>'');
     if l<>nil then begin
-      FActiveGroup:=group;
-      FActiveTransport:=transport;
       BecomeMaster(l);
       exit;
     end;
   end;
 
-  if ConnectAsFollower(transport, group) then begin
-    FActiveGroup:=group;
-    FActiveTransport:=transport;
+  ConnectAsFollower(transport, group);
+end;
+
+function TRedundancyAgent.HoldOffTime:Cardinal;
+begin
+  Result:=10*FRetryInterval;
+  if Result<1000 then Result:=1000;
+end;
+
+function TRedundancyAgent.Proof(Kind:Char; const First, Second:TBytes; const Group:String):TBytes;
+var
+  data, g:TBytes;
+  secret:String;
+begin
+  FCfgLock.Enter;
+  try
+    secret:=FSecret;
+  finally
+    FCfgLock.Leave;
   end;
+  g:=RedundancyBytes(Group);
+  SetLength(data, 1+Length(First)+Length(Second)+Length(g));
+  data[0]:=Ord(Kind);
+  if Length(First)>0 then Move(First[0], data[1], Length(First));
+  if Length(Second)>0 then Move(Second[0], data[1+Length(First)], Length(Second));
+  if Length(g)>0 then Move(g[0], data[1+Length(First)+Length(Second)], Length(g));
+  Result:=RedundancyHMAC(RedundancyBytes(secret), data);
+end;
+
+procedure TRedundancyAgent.CheckHandover;
+var
+  mode:TRedundancyMode;
+  delay:Cardinal;
+  i:LongInt;
+  peer, chosen:TMasterPeer;
+  now:QWord;
+  w:TRedundancyFrameWriter;
+begin
+  FCfgLock.Enter;
+  try
+    mode:=FMode;
+    delay:=FPreemptDelay;
+  finally
+    FCfgLock.Leave;
+  end;
+  //a master that prefers the role itself keeps it
+  if mode=rmPreferMaster then exit;
+
+  now:=GetTickCount64;
+  chosen:=nil;
+  FMasterLock.Enter;
+  try
+    for i:=0 to FPeers.Count-1 do begin
+      peer:=TMasterPeer(FPeers[i]);
+      if peer.FDetached or (not peer.FWelcomed) or (not peer.FPreferred) or peer.FChannel.Closed then continue;
+      if now-peer.FWelcomedAt>=delay then begin
+        chosen:=peer;
+        break;
+      end;
+    end;
+    if chosen=nil then exit;
+    //everybody is told; the chosen one takes the group, the others wait for it
+    for i:=0 to FPeers.Count-1 do begin
+      peer:=TMasterPeer(FPeers[i]);
+      if peer.FDetached or (not peer.FWelcomed) then continue;
+      w.Init(rmsgHandover);
+      w.U8(Ord(peer=chosen));
+      peer.FChannel.Send(w.Frame);
+    end;
+  finally
+    FMasterLock.Leave;
+  end;
+
+  Log('handing the master role over to a follower that prefers it');
+  LeaveMaster;
+  FFollowLock.Enter;
+  try
+    FHoldOffUntil:=GetTickCount64+HoldOffTime;
+  finally
+    FFollowLock.Leave;
+  end;
+  FState:=asElecting;
+  SetDriverRole(rrElecting);
 end;
 
 procedure TRedundancyAgent.LeaveRole;
@@ -920,8 +1057,10 @@ end;
 procedure TRedundancyAgent.AcceptPeer(Channel:TRedundancyChannel);
 var
   peer:TMasterPeer;
+  w:TRedundancyFrameWriter;
 begin
   peer:=TMasterPeer.Create(Self, Channel);
+  peer.FNonce:=RedundancyNonce;
   FMasterLock.Enter;
   try
     FPeers.Add(peer);
@@ -929,6 +1068,11 @@ begin
     FMasterLock.Leave;
   end;
   Channel.Start;
+  //the first frame: the follower answers it in its Hello
+  w.Init(rmsgChallenge);
+  w.U16(RedundancyProtocolVersion);
+  w.Bin(peer.FNonce);
+  Channel.Send(w.Frame);
 end;
 
 procedure TRedundancyAgent.LeaveMaster;
@@ -1202,17 +1346,29 @@ var
   w:TRedundancyFrameWriter;
   sub:TFollowerSub;
   ok:Boolean;
-  why:String;
+  why, secret:String;
+  mode:TRedundancyMode;
+  nonceM, nonceF:TBytes;
 begin
   Result:=false;
-  ch:=Transport.Connect(Group);
+  FCfgLock.Enter;
+  try
+    secret:=FSecret;
+    mode:=FMode;
+  finally
+    FCfgLock.Leave;
+  end;
+  ch:=Transport.Connect(Group, secret<>'');
   if ch=nil then exit;
 
   FWelcome.ResetEvent;
+  FChallenge.ResetEvent;
   FFollowLock.Enter;
   try
     FRejected:=false;
     FRejectReason:='';
+    FMasterNonce:=nil;
+    FMasterProof:=nil;
     FChannel:=ch;
     FLinkUp:=false;
   finally
@@ -1222,13 +1378,26 @@ begin
   ch.OnClosed:=@FollowerClosed;
   ch.Start;
 
-  w.Init(rmsgHello);
-  w.U16(RedundancyProtocolVersion);
-  w.Str(FDriver.ClassName);
-  w.Str(Group);
-  ch.Send(w.Frame);
+  ok:=FChallenge.WaitFor(FRequestTimeout)=wrSignaled;
+  if ok then begin
+    FFollowLock.Enter;
+    try
+      nonceM:=FMasterNonce;
+    finally
+      FFollowLock.Leave;
+    end;
+    nonceF:=RedundancyNonce;
+    w.Init(rmsgHello);
+    w.U16(RedundancyProtocolVersion);
+    w.Str(FDriver.ClassName);
+    w.Str(Group);
+    if mode=rmPreferMaster then w.U8(rhfPreferMaster) else w.U8(0);
+    w.Bin(nonceF);
+    if secret<>'' then w.Bin(Proof('F', nonceM, nonceF, Group)) else w.Bin(nil);
+    ch.Send(w.Frame);
+    ok:=FWelcome.WaitFor(FRequestTimeout)=wrSignaled;
+  end;
 
-  ok:=FWelcome.WaitFor(FRequestTimeout)=wrSignaled;
   FFollowLock.Enter;
   try
     if FRejected then begin
@@ -1239,6 +1408,11 @@ begin
     else if ch.Closed then begin
       ok:=false;
       why:='the master closed the channel';
+    end else if (secret<>'') and
+                not RedundancySameBytes(FMasterProof, Proof('M', nonceF, nonceM, Group)) then begin
+      //the one holding the group does not know the secret: not a master to follow
+      ok:=false;
+      why:='the master did not prove it knows the secret';
     end;
     if ok then begin
       FLinkUp:=true;
@@ -1319,11 +1493,34 @@ begin
     if Sender<>FChannel then exit;  //a channel already dropped
     try
       case r.MsgType of
-        rmsgWelcome:
+        rmsgChallenge: begin
+          if r.U16=RedundancyProtocolVersion then begin
+            FMasterNonce:=r.Bin;
+            FChallenge.SetEvent;
+          end else begin
+            FRejected:=true;
+            FRejectReason:='another protocol version';
+            FChallenge.SetEvent;
+            FWelcome.SetEvent;
+          end;
+        end;
+        rmsgWelcome: begin
+          r.U16;
+          FMasterProof:=r.Bin;
           FWelcome.SetEvent;
+        end;
+        rmsgHandover: begin
+          if r.U8=0 then
+            //another follower takes over: wait for it instead of racing it
+            FHoldOffUntil:=GetTickCount64+HoldOffTime
+          else
+            FHoldOffUntil:=0;
+          FWake.SetEvent;
+        end;
         rmsgReject: begin
           FRejected:=true;
           FRejectReason:=r.Str;
+          FChallenge.SetEvent;
           FWelcome.SetEvent;
         end;
         rmsgValues: begin

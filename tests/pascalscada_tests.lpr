@@ -15,6 +15,8 @@ uses
   testsupport.fakeserial,
   testsupport.opcuaserver,
   testsupport.logcollector,
+  testsupport.reddriver,
+  testsupport.redundancypeer,
   //casos de teste / test cases
   ut.crc16utils,
   ut.hsutils,
@@ -36,6 +38,7 @@ uses
   ut.s7family,
   ut.protocoldriver,
   ut.redundancy,
+  ut.redundancylocal,
   ut.plcstring,
   ut.messagespool,
   ut.plcmemorymanager2,
@@ -91,6 +94,9 @@ begin
   //- would fail over the comma alone. The separator is pinned here.
   DefaultFormatSettings.DecimalSeparator:='.';
   DefaultFormatSettings.ThousandSeparator:=',';
+
+  //started by a redundancy test as the other process: no test runner then
+  if RunRedundancyPeerIfAsked then Halt(0);
 
   App := TPascalSCADATestRunner.Create(nil);
   App.Initialize;

@@ -9,7 +9,7 @@
   entrada padrao e responde pela saida padrao, uma linha por resposta. Assim o
   CI nao precisa compilar outro programa.
 
-  Linha de comando: --redundancy-peer <grupo> <auto|master|follower> [segredo] [PreemptDelay]
+  Linha de comando: --redundancy-peer <grupo> <auto|master|follower> [secret:<segredo>] [preempt:<ms>]
   Comandos: set <end> <valor> | tag <end> | value <end> | writes | role | quit
   Respostas: ok | value <end> <valor> <status> | writes <n> <end> <valor> | role <papel>
   Cada mudanca de papel tambem sai como "role <papel>".
@@ -24,7 +24,7 @@
   standard input and answers on the standard output, one line per answer. So
   the CI does not have to build another program.
 
-  Command line: --redundancy-peer <group> <auto|master|follower> [secret] [PreemptDelay]
+  Command line: --redundancy-peer <group> <auto|master|follower> [secret:<secret>] [preempt:<ms>]
   Commands: set <addr> <value> | tag <addr> | value <addr> | writes | role | quit
   Answers: ok | value <addr> <value> <status> | writes <n> <addr> <value> | role <role>
   Each change of role also goes out as "role <role>".
@@ -146,10 +146,12 @@ var
   reader:TLineReader;
   mode:TRedundancyMode;
   role, lastRole:TRedundancyRole;
+  first:Boolean;
   cmd:TStringList;
   line:String;
   done, gotLine, eofIn:Boolean;
   a:LongInt;
+  t0:QWord;
 begin
   Result:=(ParamCount>=3) and (ParamStr(1)=RedundancyPeerSwitch);
   if not Result then exit;
@@ -165,16 +167,22 @@ begin
     drv.Redundancy.Group:=ParamStr(2);
     drv.Redundancy.RetryInterval:=20;
     drv.Redundancy.RequestTimeout:=2000;
-    if ParamCount>=4 then drv.Redundancy.SharedSecret:=ParamStr(4);
-    if ParamCount>=5 then drv.Redundancy.PreemptDelay:=StrToIntDef(ParamStr(5), 2000);
+    //prefixed: an empty argument would end the argv TProcess builds (StrNew('') is nil)
+    for a:=4 to ParamCount do
+      if Copy(ParamStr(a), 1, 7)='secret:' then
+        drv.Redundancy.SharedSecret:=Copy(ParamStr(a), 8, MaxInt)
+      else if Copy(ParamStr(a), 1, 8)='preempt:' then
+        drv.Redundancy.PreemptDelay:=StrToIntDef(Copy(ParamStr(a), 9, MaxInt), 2000);
     drv.Redundancy.Mode:=mode;
 
-    lastRole:=TRedundancyRole(-1);
+    lastRole:=rrStandalone;
+    first:=true;
     done:=false;
     repeat
       CheckSynchronize(5);
       role:=drv.RedundancyRole;
-      if role<>lastRole then begin
+      if first or (role<>lastRole) then begin
+        first:=false;
         lastRole:=role;
         Say('role '+RedundancyRoleName(role));
       end;
@@ -229,7 +237,23 @@ begin
       FreeAndNil(tags[a]);
     drv.Free;
     cmd.Free;
-    //the reader may be blocked in ReadLn: the process ends with it
+    //the test closes our input after "quit": the reader sees the end and stops
+    t0:=GetTickCount64;
+    repeat
+      reader.Lock.Enter;
+      try
+        eofIn:=reader.Eof;
+      finally
+        reader.Lock.Leave;
+      end;
+      if eofIn or (GetTickCount64-t0>2000) then break;
+      Sleep(5);
+    until false;
+    if eofIn then begin
+      reader.WaitFor;
+      reader.Free;
+    end;
+    //else it is still blocked in ReadLn: the process ends with it
   end;
 end;
 
@@ -243,8 +267,9 @@ begin
   FProc.Parameters.Add(RedundancyPeerSwitch);
   FProc.Parameters.Add(Group);
   FProc.Parameters.Add(Mode);
-  FProc.Parameters.Add(Secret);
-  FProc.Parameters.Add(IntToStr(PreemptDelay));
+  //never empty: TProcess cuts the argv at an empty argument (StrNew('') is nil)
+  FProc.Parameters.Add('secret:'+Secret);
+  FProc.Parameters.Add('preempt:'+IntToStr(PreemptDelay));
   FProc.Options:=[poUsePipes, poNoConsole];
   FProc.Execute;
 end;
@@ -256,6 +281,7 @@ begin
   if FProc.Running then begin
     try
       Send('quit');
+      FProc.CloseInput;
     except
     end;
     t0:=GetTickCount64;
@@ -276,11 +302,13 @@ procedure TRedundancyPeer.Drain;
 var
   buf:array[0..4095] of Char;
   n, p:LongInt;
+  chunk:String;
 begin
   while (FProc.Output<>nil) and (FProc.Output.NumBytesAvailable>0) do begin
     n:=FProc.Output.Read(buf[0], SizeOf(buf));
     if n<=0 then break;
-    FPending:=FPending+Copy(buf, 0, n);
+    SetString(chunk, PChar(@buf[0]), n);
+    FPending:=FPending+chunk;
     repeat
       p:=Pos(#10, FPending);
       if p=0 then break;
@@ -301,21 +329,24 @@ end;
 function TRedundancyPeer.WaitLine(const Prefix:String; Ms:LongInt):String;
 var
   t0:QWord;
-  i:LongInt;
+  i, found:LongInt;
 begin
   t0:=GetTickCount64;
   repeat
     Drain;
+    found:=-1;
     for i:=0 to FLines.Count-1 do
       if Copy(FLines[i], 1, Length(Prefix))=Prefix then begin
-        Result:=FLines[i];
-        //what came before it is consumed too: answers are read in order
-        while i>=0 do begin
-          FLines.Delete(0);
-          dec(i);
-        end;
-        exit;
+        found:=i;
+        break;
       end;
+    if found>=0 then begin
+      Result:=FLines[found];
+      //what came before it is consumed too: answers are read in order
+      for i:=0 to found do
+        FLines.Delete(0);
+      exit;
+    end;
     CheckSynchronize(5);
   until GetTickCount64-t0>=QWord(Ms);
   Result:='';

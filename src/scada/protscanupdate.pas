@@ -187,11 +187,22 @@ begin
 end;
 
 destructor TScanUpdate.Destroy;
+var
+  PMsg:TMSMsg;
 begin
   inherited Destroy;
 
   FSleepInterruptable.SetEvent;
   FreeAndNil(FSleepInterruptable);
+  //answers still queued (a request done while the driver was going away) die with the thread
+  if FSpool<>nil then
+    while FSpool.PeekMessage(PMsg, PSM_TAGSCANREAD, PSM_SINGLESCANREAD, true) do
+      case PMsg.MsgID of
+        PSM_TAGSCANWRITE, PSM_SINGLESCANREAD:
+          Dispose(PScanReqRec(PMsg.wParam));
+        PSM_TAGSCANREAD:
+          Dispose(PTagRec(PMsg.wParam));
+      end;
   FreeAndNil(FSpool);
   FreeAndNil(FPendingCallbacks);
 end;
