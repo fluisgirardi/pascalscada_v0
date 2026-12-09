@@ -16,18 +16,18 @@
     );
     CREATE INDEX tag_samples_idx ON tag_samples(tagname, ts);
 
-  Chinese notes:
-  - 本组件把"已创建的 tag"按周期采样写入 SQLite，作为趋势控件的历史数据源。
-  - 时间戳用 TDateTime 浮点直接存 REAL，查询时用 Between 区间。
-  - 归档项通过 Tag 属性引用真实标签组件；通过 FreeNotification 感知标签释放。
-  - 默认只 INSERT、不删除，数据会一直增长。需要"只保留最近 N 天"时把
-    RetentionDays 设为 N，组件会定期自动 DELETE 超期记录；MaxRowsPerTag
-    设为 N 时再按每个标签只保留最新 N 行。两者可同时生效，0 = 不限制。
-    PurgeNow 可手动立刻清理（带 True 参数额外执行 VACUUM 归还磁盘空间）。
+  Notes:
+  - This component samples the existing tags periodically into SQLite, as the history data source of the trend viewer.
+  - Timestamps are stored as TDateTime floats in REAL columns; queries use a Between range.
+  - Archive items reference the real tag component through the Tag property; FreeNotification tracks tags being freed.
+  - By default rows are only INSERTed, never deleted, so the data keeps growing. To "keep only the last N days" set
+    RetentionDays to N and the component periodically DELETEs expired rows; set MaxRowsPerTag
+    to N to also keep only the newest N rows per tag. Both can be active at once; 0 = no limit.
+    PurgeNow cleans up immediately (PurgeNow(True) also runs VACUUM to return the disk space).
 
-  测试完成（2026-12-07）：
-  本单元是趋势控件的历史数据源部分，已完成功能验证（周期采样、按时间段查询、
-  保留策略与 VACUUM），可用于生产环境；详见《PascalSCADA 中文使用手册》第 33 章。
+  Testing complete (2026-12-07):
+  this unit, the history data source of the trend viewer, has been functionally verified (periodic sampling, time-range queries,
+  retention and VACUUM) and is ready for production; see docs/trend_viewer_en.md.
 }
 unit hmitagarchive;
 
@@ -134,8 +134,8 @@ uses
   Math, DateUtils;
 
 const
-  { 自动清理的最短检查间隔（分钟）。两个上限都为 0 时完全不做检查，
-    因此默认配置下组件行为与以前完全一致。 }
+  { Shortest interval (minutes) between automatic purge checks. When both limits are 0 nothing is checked,
+    so with the default settings the component behaves exactly as before. }
   PURGE_CHECK_MINUTES = 60;
 
 procedure Register;
@@ -240,7 +240,7 @@ begin
   FRetentionDays := 0;
   FMaxRowsPerTag := 0;
   FLastPurge := 0;
-  FLastPurgeInfo := '尚未清理';
+  FLastPurgeInfo := 'Not purged yet';
   FDatabasePath := '';
   FConn := nil;
   FTransaction := nil;
@@ -453,9 +453,9 @@ begin
     end;
   end;
 
-  { 自动保留策略：两个上限都为 0 时完全不碰数据库，保持旧行为；
-    否则至少间隔 PURGE_CHECK_MINUTES 分钟检查一次，首次采样立即清理，
-    这样程序一启动就能把上次运行遗留的超期数据清掉。 }
+  { Automatic retention: when both limits are 0 the database is never touched (old behaviour);
+    otherwise check at most once every PURGE_CHECK_MINUTES minutes, and purge right at the first sample,
+    so expired rows left over from the previous run are removed as soon as the program starts. }
   if (FRetentionDays > 0) or (FMaxRowsPerTag > 0) then
     if (FLastPurge = 0) or
        (Now - FLastPurge >= PURGE_CHECK_MINUTES / 1440) then
@@ -479,10 +479,10 @@ begin
     FQuery.ParamByName('tn').AsString := ATagName;
     FQuery.ParamByName('t0').AsFloat := AStartTime;
     FQuery.ParamByName('t1').AsFloat := AEndTime;
-    // TSQLQuery 默认 PacketRecords=10，刚 Open 时 RecordCount 只报告
-    // 当前数据包里的 10 条。若用它预分配数组并在循环里以 Length 为界，
-    // 查询一整段只会拿到开头 10 条 —— 表现为「查询结果与所选时间段对不上」。
-    // 这里一次性取回全部记录，并且下面仍用动态扩容兜底，不依赖 RecordCount。
+    // TSQLQuery defaults to PacketRecords=10, so right after Open RecordCount only reports
+    // the 10 rows of the current packet. Pre-sizing the array with it and looping up to Length
+    // would return only the first 10 rows of the range -- seen as "query results do not match the selected time range".
+    // Fetch all rows at once here, and still grow the array dynamically below instead of relying on RecordCount.
     FQuery.PacketRecords := -1;
     FQuery.Open;
     try
@@ -557,7 +557,7 @@ begin
     try
       if FTransaction.Active then FTransaction.Commit;
 
-      { 先取出库里出现过的全部标签名，避免清理时复用同一个 FQuery 造成冲突 }
+      { First collect every tag name present in the database, so the purge does not reuse the same FQuery while iterating }
       FQuery.SQL.Text := 'SELECT DISTINCT tagname FROM tag_samples';
       FQuery.Open;
       try
@@ -571,7 +571,7 @@ begin
       end;
       if FTransaction.Active then FTransaction.Commit;
 
-      { ① 按保留天数删掉 cut 之前的记录（不分标签） }
+      { 1) Delete rows older than cut (all tags) according to RetentionDays }
       if FRetentionDays > 0 then
       begin
         FQuery.SQL.Text := 'DELETE FROM tag_samples WHERE ts < :cut';
@@ -580,8 +580,8 @@ begin
         if FTransaction.Active then FTransaction.Commit;
       end;
 
-      { ② 按每个标签的行数上限删掉最旧的记录。
-        LIMIT -1 OFFSET N = 跳过最新 N 行、取其余全部，再按 rowid 删除。 }
+      { 2) Delete the oldest rows of each tag beyond the per-tag row limit.
+        LIMIT -1 OFFSET N = skip the newest N rows and take all the rest, then delete them by rowid. }
       if FMaxRowsPerTag > 0 then
       begin
         for i := 0 to names.Count - 1 do
@@ -597,8 +597,8 @@ begin
         if FTransaction.Active then FTransaction.Commit;
       end;
 
-      { VACUUM 只能在 SQLite 的 autocommit 状态执行。sqldb 会在 ExecSQL
-        之前自动 BEGIN，所以临时把事务切到隐式模式（不发 BEGIN）。 }
+      { VACUUM can only run while SQLite is in autocommit mode. sqldb issues a BEGIN automatically
+        before ExecSQL, so temporarily switch the transaction to implicit mode (no BEGIN sent). }
       if AVacuum then
       begin
         if FTransaction.Active then FTransaction.Commit;
@@ -613,14 +613,14 @@ begin
         end;
       end;
 
-      FLastPurgeInfo := Format('上次清理 %s（RetentionDays=%d，MaxRowsPerTag=%d）',
+      FLastPurgeInfo := Format('Last purge %s (RetentionDays=%d, MaxRowsPerTag=%d)',
         [FormatDateTime('yyyy-mm-dd hh:nn:ss', FLastPurge),
          FRetentionDays, FMaxRowsPerTag]);
       FLastError := '';
     except
       on E: Exception do
       begin
-        FLastError := '清理失败：' + E.Message;
+        FLastError := 'Purge failed: ' + E.Message;
         FLastPurgeInfo := FLastError;
       end;
     end;

@@ -184,8 +184,7 @@ table, avoiding manual transcription of addresses:
 - A detailed **Chinese user manual** (covering the drivers, the Tag Builders,
   the CODESYS V3 protocol and chapter 33 on the trend curve viewer) is
   distributed separately from this repository.
-- Trend curve viewer documentation (in-repo): `docs/trend_viewer_en.md`
-  (English) and `docs/trend_viewer_cn.md` (Chinese).
+- Trend curve viewer documentation (in-repo): `docs/trend_viewer_en.md`.
 - Ready-to-open Lazarus projects live in `examples/`, including
   `laz_modbus_tcp_example`, `laz_mqtt_console`, `laz_opcua_client`,
   `laz_s7commplus_structitems_gui`, `laz_linear_scalling` and many more.
@@ -232,14 +231,14 @@ history playback. Testing is complete (2026-12-07) and the components are
   data), `AxisMin` (default 0) and `AxisMax` (default 100, used only when
   `AutoAxis=False`). An invalid range (`AxisMax <= AxisMin`) falls back to
   auto-scale instead of locking the chart to TAChart's `-1..1` degenerate
-  extent. These three can also be edited in the "组态" dialog and are saved
+  extent. These three can also be edited in the configuration dialog and are saved
   to / restored from the INI.
 - Curves can be configured with **no code**: at design time through the
-  published `Curves` collection, or at runtime through the "组态"
+  published `Curves` collection, or at runtime through the
   configuration dialog (multi-select/batch add, custom colors, point styles,
   apply-to-all, save/load INI). `AutoLoadConfig` restores the saved INI at
   startup.
-- The toolbar uses five 24x24 icon buttons (no text captions, Chinese hover hints):
+- The toolbar uses five 24x24 icon buttons (no text captions, hover hints):
   green play = live mode, clock = history mode, gear = curve configuration,
   green down-arrow = export CSV, red "PDF" = save the current chart as a PDF.
   Saving/reloading the curve configuration is done from the configuration
@@ -253,7 +252,7 @@ history playback. Testing is complete (2026-12-07) and the components are
   are vertically centered on the same line.
 - History queries are available directly from the toolbar: the start/end
   fields are dropdown date/time pickers (seconds included), next to the
-  "最近5分钟" / "最近1小时" shortcuts and "查询 >>" button
+  "Last 5 min" / "Last 1 hour" shortcuts and "Query >>" button
   (`ShowHistoryBar=False` hides them). The same controls are also in the
   configuration dialog. This adds a dependency on Lazarus' DateTimeCtrls
   package in `pascalscada_hmi.lpk`.
@@ -263,7 +262,7 @@ history playback. Testing is complete (2026-12-07) and the components are
   series' data source; nothing is copied or cleared. Clicking the clock button
   **freezes the chart on the frame you were looking at** (a snapshot of the
   live collection) without querying the archive, while acquisition keeps
-  running in the background. Clicking "查询 >>" then replaces the display with
+  running in the background. Clicking "Query >>" then replaces the display with
   archive rows. Clicking the play button switches back to the live collection,
   which already contains every sample taken while you were in history mode —
   so the curve is **continuous, with no gap** when you return. The archive
@@ -276,7 +275,7 @@ history playback. Testing is complete (2026-12-07) and the components are
   right-drag pans horizontally, and double-click restores the full query
   range. Only the X (time) axis is zoomed/panned — Y-axis ticks stay unchanged.
   These gestures change the current view only; they do not re-query the
-  archive, so use the start/end pickers + "查询 >>" to see other time ranges.
+  archive, so use the start/end pickers + "Query >>" to see other time ranges.
   A new query or `ZoomTo` restores the full data range, and switching back to
   live mode clears any history zoom.
 - Export and save are separate, non-conflicting actions: the green down-arrow
@@ -289,7 +288,7 @@ history playback. Testing is complete (2026-12-07) and the components are
   the collection the series is currently bound to): a Save-As dialog picks the
   target, timestamps from all
   curves are merged into one column (1.5 ms tolerance, missing values blank),
-  numbers always use a dot decimal separator, and a UTF-8 BOM keeps Chinese
+  numbers always use a dot decimal separator, and a UTF-8 BOM keeps non-ASCII
   titles readable in Excel. A status-bar line plus a result dialog confirm the
   export (the config dialog reports save/load results in its info bar); calling
   `ExportCSV('out.csv')` from code skips the dialogs for batch use.
@@ -298,10 +297,9 @@ history playback. Testing is complete (2026-12-07) and the components are
   PDF. A Save-As dialog picks the filename; the chart is rendered with
   `TChart.SaveToImage` and embedded losslessly (zlib / FlateDecode), so no PDF
   component package or external tool is required. A small ASCII header line
-  records mode, time and curve count (Chinese labels come from the rendered
+  records mode, time and curve count (the chart labels come from the rendered
   chart bitmap itself). `ExportPDF('out.pdf')` from code skips the dialogs.
-- Documentation: `docs/trend_viewer_en.md` (English), `docs/trend_viewer_cn.md`
-  (Chinese), and chapter 33 of the Chinese user manual (PDF).
+- Documentation: `docs/trend_viewer_en.md`.
 
 Y-axis resolution is configurable through `AxisStep` (tick interval; 0 = auto)
 and `AxisDecimals` (label decimals; -1 = auto) — both available in the

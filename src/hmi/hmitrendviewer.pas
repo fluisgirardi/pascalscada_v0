@@ -15,17 +15,17 @@
   PointColor, UseRightAxis and Visible. Configurations are saved to INI and
   can be restored at startup with AutoLoadConfig.
 
-  Chinese notes:
-  - 类似 WinCC 在线趋势控件的曲线查看器，采用「集合驱动」而非时间窗口刻度。
-  - SampleInterval=采集周期(ms)，TimeRange=图表刷新周期(ms)，MaxPoints=集合点数上限。
-  - X 轴刻度直接绑定曲线集合，每个标签对应一个真实采集点。
-  - 曲线可在设计期 Curves 集合、运行时「组态」窗口或代码里配置。
-  - 历史数据来自 THMITagArchive（SQLite 归档），支持导出 CSV、保存/重载 INI。
+  Notes:
+  - Curve viewer similar to the WinCC online trend control, "collection driven" rather than ticking on a time window.
+  - SampleInterval = acquisition period (ms), TimeRange = chart refresh period (ms), MaxPoints = collection size limit.
+  - The X-axis marks are bound directly to the curve collection: each label is a real acquired sample.
+  - Curves can be configured in the design-time Curves collection, in the runtime configuration window or in code.
+  - History comes from THMITagArchive (SQLite archive); CSV export and INI save/reload are supported.
 
-  测试完成（2026-12-07）：
-  本单元已完成功能验证（在线/历史无缝切换、历史查询区间、时间轴日期行、
-  长时间查询抽稀防卡死、CSV/PDF 导出、归档保留等），可用于生产环境。
-  早期快照见 git 标签 trendviewer-test-stage；详见《PascalSCADA 中文使用手册》第 33 章。
+  Testing complete (2026-12-07):
+  this unit has been functionally verified (seamless live/history switching, history query range, date row on the time axis,
+  decimation of long queries so they do not freeze, CSV/PDF export, archive retention, ...) and is ready for production.
+  Early snapshots: git tag trendviewer-test-stage; see docs/trend_viewer_en.md.
 }
 unit hmitrendviewer;
 
@@ -33,8 +33,8 @@ unit hmitrendviewer;
 
 interface
 
-{ zstream 必须排在 Graphics 之前：它导出 cldefault，与 Graphics.clDefault
-  同名；FPC 按 uses 中后出现者优先解析，放最后会遮蔽 LCL 颜色常量。 }
+{ zstream must come before Graphics: it exports cldefault, the same name as Graphics.clDefault;
+  FPC resolves to the unit listed last in uses, so putting it last would hide the LCL color constant. }
 uses
   zstream,
   Classes, SysUtils, Forms, Controls, ExtCtrls, ComCtrls, StdCtrls, Buttons,
@@ -61,11 +61,11 @@ type
     FPointColor: TColor;
     FUseRightAxis: Boolean;
     FVisible: Boolean;
-    // 在线采集集合：Timer 每个 tick 往里追加，历史模式下也照常增长。
+    // Live acquisition collection: the timer appends to it on every tick; it keeps growing in history mode too.
     FSource: TListChartSource;
-    // 历史/冻结显示集合：进入历史模式时先拷一份当前画面做快照，
-    // 点「查询 >>」后再用归档数据替换。与在线集合完全独立，
-    // 因此切历史不会清掉实时数据，切回在线立刻能接着显示。
+    // History/frozen display collection: entering history mode first copies the current chart as a snapshot,
+    // which "Query >>" then replaces with archive data. It is fully independent from the live collection,
+    // so switching to history never clears the live data, and switching back to live continues at once.
     FHistSource: TListChartSource;
     FSeries: TLineSeries;
     procedure ApplyPointStyle;
@@ -88,13 +88,13 @@ type
     procedure Assign(ASource: TPersistent); override;
     procedure ClearPoints;
     procedure AddPoint(ATime: TDateTime; AValue: Double);
-    // 显示集合按模式切换：在线用采集集合，历史用快照/查询集合。
+    // The displayed collection depends on the mode: live uses the acquisition collection, history the snapshot/query one.
     procedure SetDisplayMode(AHistory: Boolean);
-    // 把采集集合的当前内容拷进历史集合（进入历史模式时的"冻结画面"）。
+    // Copy the current content of the acquisition collection into the history one (the "frozen frame" when entering history mode).
     procedure SnapshotLiveToHist;
     procedure ClearHistPoints;
     procedure AddHistPoint(ATime: TDateTime; AValue: Double);
-    // 批量填充历史集合时抑制每条 Add 的 Notify，避免逐点通知引发重绘。
+    // While filling the history collection in bulk, suppress the Notify of each Add to avoid a repaint per point.
     procedure BeginHistUpdate;
     procedure EndHistUpdate;
     function DisplaySource: TListChartSource;
@@ -113,10 +113,10 @@ type
       write SetPointStyle default psCircle;
     property PointSize: Integer read FPointSize
       write SetPointSize default 5;
-    // clDefault = 跟随曲线颜色；指定其它颜色则点用独立颜色。
+    // clDefault = follow the curve color; any other color gives the points their own color.
     property PointColor: TColor read FPointColor write SetPointColor;
     property UseRightAxis: Boolean read FUseRightAxis write SetUseRightAxis default False;
-    // 只控制曲线是否显示，不影响数据继续采集。
+    // Only controls whether the curve is shown; acquisition keeps going.
     property Visible: Boolean read FVisible write SetVisible default True;
   end;
 
@@ -135,18 +135,18 @@ type
   THMITrendViewer = class(TCustomPanel)
   private
     FChart: TChart;
-    // 历史模式交互工具集：滚轮缩放 / 左键框选放大 / 右键拖拽平移。
-    // 工具由 FChart 拥有（Owner），析构时随图表一起释放。
+    // History-mode interaction tools: wheel zoom / left-drag zoom box / right-drag pan.
+    // The tools are owned by FChart (Owner) and freed with the chart.
     FChartTools: TChartToolset;
     FZoomDrag: TZoomDragTool;
     FZoomWheel: TZoomMouseWheelTool;
     FPanDrag: TPanDragTool;
-    // 一次历史查询后的完整可视范围，供「还原整段」使用。
+    // The full visible extent after a history query, used by "restore full range".
     FHistoryFullExtent: TDoubleRect;
     FToolbar: TToolBar;
-    FToolImages: TImageList;  // 工具栏 16x16 图标（代码中绘制，无外部图片依赖）
-    // 工具栏同一行右侧平铺的历史查询区：开始/结束时间 + 快捷区间 + 查询。
-    // 放在主界面上，无需打开组态窗口即可查历史曲线。
+    FToolImages: TImageList;  // 16x16 toolbar icons (drawn in code, no external image files)
+    // History query area laid out on the same row, right of the toolbar: start/end time + quick ranges + query.
+    // It sits on the main view, so history curves can be queried without opening the configuration window.
     FHistoryBar: TPanel;
     FHistoryControls: TPanel;
     FHistoryStartPicker: TDateTimePicker;
@@ -155,24 +155,24 @@ type
     FCurves: THMITrendCurves;
     FArchive: THMITagArchive;
     FMode: THMITrendMode;
-    // TimeRange = 图表刷新周期（毫秒）：数据按 SampleInterval 采集入集合，
-    // 图表每隔这么久才重绘一次并读取集合。
+    // TimeRange = chart refresh period (milliseconds): data is acquired into the collection every SampleInterval,
+    // but the chart only repaints and reads the collection this often.
     FTimeRange: Integer;
-    // 刷新判断按"采集点数"计数，而不是按"下次时刻"比较：
-    // TTimer 的实际触发间隔有抖动，用绝对时刻比较偶尔会漏掉一次刷新，
-    // 表现出来就是"隔一会儿左边空一档"。按点数计数与定时器抖动无关。
+    // Refresh is decided by counting acquired samples, not by comparing with the "next time":
+    // the real TTimer period jitters, and an absolute-time comparison sometimes skips a refresh,
+    // which shows up as "an empty slot on the left every now and then". Counting samples is immune to timer jitter.
     FRefreshTicks: Integer;
     FTickCount: Integer;
     FMaxPoints: Integer;
-    FMaxHistoryPoints: Integer;  // 历史查询最多画多少点（0=不限制），防长时间段卡死
+    FMaxHistoryPoints: Integer;  // Maximum points drawn for a history query (0 = no limit), keeps long ranges from freezing
     FHistoryStart: TDateTime;
     FHistoryEnd: TDateTime;
     FSampleInterval: LongWord;
     FShowToolbar: Boolean;
     FShowLegend: Boolean;
     FTimeFormat: string;
-    FShowDateMark: Boolean;   // 时间刻度下方是否再显示一行年-月-日
-    FDateMarkFormat: string;  // 日期行的 FormatDateTime 格式串
+    FShowDateMark: Boolean;   // Whether a year-month-day row is shown below the time marks
+    FDateMarkFormat: string;  // FormatDateTime format of the date row
     FUpdateTimer: TTimer;
     FStatusLabel: TLabel;
     FConfigFile: string;
@@ -180,9 +180,9 @@ type
     FAxisMin: Double;
     FAxisMax: Double;
     FAutoAxis: Boolean;
-    FAxisStep: Double;        // Y 轴刻度间隔，0=交给 TAChart 自动
-    FAxisDecimals: Integer;   // Y 轴刻度标签小数位数，-1=自动
-    FYMarkSource: TListChartSource;  // 固定步长时刻度点的来源
+    FAxisStep: Double;        // Y-axis tick step, 0 = left to TAChart
+    FAxisDecimals: Integer;   // Decimals of the Y-axis tick labels, -1 = auto
+    FYMarkSource: TListChartSource;  // Source of the tick values when the step is fixed
     procedure SetArchive(AValue: THMITagArchive);
     procedure ApplyTimeAxis;
     procedure BindTimeMarkSource;
@@ -211,8 +211,8 @@ type
     procedure BuildToolbar;
     procedure DecimateHistory(const ATimes, AValues: TDoubleArray;
       AMaxPoints: Integer; out AOutTimes, AOutValues: TDoubleArray);
-    // 虚线/点线等非实线笔在 Windows GDI 下绘制成本随段数急剧上升，
-    // 数千段虚线会让主线程长时间无响应。按笔样式给出安全点数上限。
+    // Non-solid pens (dash/dot...) cost Windows GDI much more as the segment count grows;
+    // thousands of dashed segments make the main thread unresponsive for a long time. Gives a safe point limit per pen style.
     function EffectiveHistoryPoints(ACurve: THMITrendCurve): Integer;
     procedure UpdateLive;
     procedure CollectLivePoints;
@@ -255,51 +255,51 @@ type
     procedure ZoomTo(AStartTime, AEndTime: TDateTime);
     property Chart: TChart read FChart;
   published
-    // 发布到对象检查器后，设计期可直接用 IDE 的集合编辑器增删曲线、
-    // 逐条设置 Tag/颜色/点样式等，无需写任何代码，配置随窗体保存到 lfm。
+    // Published to the object inspector: at design time the IDE collection editor adds/removes curves
+    // and sets Tag/color/point style... per curve without any code; the setup is saved to the lfm with the form.
     property Curves: THMITrendCurves read FCurves write SetCurves;
     property Archive: THMITagArchive read FArchive write SetArchive;
     property Mode: THMITrendMode read FMode write SetMode default tmLive;
-    // 在线模式下图表的重绘周期（毫秒）：采集照常按 SampleInterval 进行，
-    // 但图表每隔 TimeRange 毫秒才刷新一次并读取集合里的数据。
-    // 例：SampleInterval=200、TimeRange=1000 → 每采 5 个点刷新一次。
+    // Chart repaint period in live mode (milliseconds): acquisition still runs every SampleInterval,
+    // but the chart refreshes and reads the collection only every TimeRange milliseconds.
+    // E.g. SampleInterval=200, TimeRange=1000 -> one refresh every 5 samples.
     property TimeRange: Integer read FTimeRange write SetTimeRange default 5000;
-    // 每条曲线的数据集合最多保留多少条记录，超出时丢弃最早的（循环覆盖）。
+    // Maximum number of records kept in each curve collection; beyond it the oldest are dropped (circular overwrite).
     property MaxPoints: Integer read FMaxPoints write SetMaxPoints default 3000;
-    // 历史查询点数上限：查几天可能返回几万条，全塞进图表会让绘制卡死。
-    // 默认 3000，超出时按桶保留每段的极值（峰谷不丢）；0 表示不限制。
+    // Point limit of a history query: a query of several days may return tens of thousands of rows, which would freeze the drawing.
+    // Default 3000; beyond it each bucket keeps its extremes (peaks and valleys are kept); 0 = no limit.
     property MaxHistoryPoints: Integer read FMaxHistoryPoints
       write SetMaxHistoryPoints default 3000;
     property HistoryStart: TDateTime read FHistoryStart write FHistoryStart;
     property HistoryEnd: TDateTime read FHistoryEnd write FHistoryEnd;
     property SampleInterval: LongWord read FSampleInterval write SetSampleInterval default 1000;
     property ShowToolbar: Boolean read FShowToolbar write SetShowToolbar default True;
-    // 是否在工具栏同一行显示历史查询区（开始/结束时间 + 最近5分钟/1小时 + 查询）。
+    // Whether the history query area (start/end time + last 5 min/1 hour + query) is shown on the toolbar row.
     property ShowHistoryBar: Boolean read FShowHistoryBar
       write SetShowHistoryBar default True;
     property ShowLegend: Boolean read FShowLegend write SetShowLegend default True;
     property TimeFormat: string read FTimeFormat write SetTimeFormat;
-    // 时间轴刻度下再显示一行年份+月日，跨天查看时不用猜是哪一天。
-    // TAChart 的标签绘制本身就支持换行：第一行时间、第二行日期，
-    // 两行共用同一个刻度位置，标签高度由 TAChart 自动计算。
+    // Shows a year + month-day row below the time marks, so you do not have to guess the day when viewing across days.
+    // TAChart label drawing already supports line breaks: first line the time, second the date,
+    // both on the same tick position; the label height is computed by TAChart.
     property ShowDateMark: Boolean read FShowDateMark write SetShowDateMark default True;
     property DateMarkFormat: string read FDateMarkFormat write SetDateMarkFormat;
     property ConfigFile: string read FConfigFile write FConfigFile;
-    // 勾上后窗体加载时自动从 INI 读取曲线配置（组态窗口里「保存配置」写的那份）。
-    // 这样运行时连一行 AddTag 代码都不用写；INI 不存在时保持 lfm 里的曲线。
+    // When checked, the curve configuration is read from the INI when the form loads (the file "Save config" writes in the configuration window).
+    // So not even one line of AddTag is needed at runtime; without the INI the curves of the lfm are kept.
     property AutoLoadConfig: Boolean read FAutoLoadConfig
       write FAutoLoadConfig default False;
-    // Y 轴数值范围。AutoAxis=True（默认）时 TAChart 自动跟随数据；
-    // 设为 False 后才用 AxisMin(0)/AxisMax(100) 固定范围。
-    // 上下限非法（Max <= Min）时自动退回自适应，避免 TAChart 把退化范围
-    // 展开成 -1..1 卡死曲线。运行时也可以在「组态」窗口里改这三项。
+    // Y-axis value range. With AutoAxis=True (default) TAChart follows the data;
+    // only when set to False are AxisMin(0)/AxisMax(100) used as a fixed range.
+    // An invalid range (Max <= Min) falls back to auto-scale, so TAChart does not expand the degenerate range
+    // to -1..1 and lock the curves. These three can also be changed at runtime in the configuration window.
     property AxisMin: Double read FAxisMin write SetAxisMin;
     property AxisMax: Double read FAxisMax write SetAxisMax;
     property AutoAxis: Boolean read FAutoAxis write SetAutoAxis default True;
-    // Y 轴刻度「分辨率」：
-    //  AxisStep    = 每格代表的数值（如 10、0.5、0.1）；0 表示交给 TAChart 自动取整齐步长。
-    //  AxisDecimals= 刻度标签保留几位小数（如 2 → 12.34）；-1 表示自动。
-    // 两者对所有左/右数值轴生效，运行时也可在「组态」窗口里改。
+    // Y-axis tick "resolution":
+    //  AxisStep    = value of each division (e.g. 10, 0.5, 0.1); 0 lets TAChart pick a nice step.
+    //  AxisDecimals= decimals kept in the tick labels (e.g. 2 -> 12.34); -1 = auto.
+    // Both apply to all left/right value axes and can also be changed at runtime in the configuration window.
     property AxisStep: Double read FAxisStep write SetAxisStep;
     property AxisDecimals: Integer read FAxisDecimals write SetAxisDecimals default -1;
     property Align;
@@ -319,12 +319,12 @@ uses
   hmitrendconfigdlg;
 
 const
-  { 工具栏图标：图形按 16x16 基准坐标描述，再统一缩放到实际边长。
-    放大时重绘而不是拉伸位图，线条才不会发虚。 }
+  { Toolbar icons: the shapes are described on a 16x16 base grid, then scaled to the real size.
+    Redrawing instead of stretching a bitmap keeps the lines sharp when enlarged. }
   TOOL_ICON_BASE = 16;
   TOOL_ICON_SIZE = 24;
-  { 顶栏统一高度。工具栏图标、日期框、快捷按钮全部按此高度垂直居中，
-    避免"图标偏上、输入框偏下"的错位。 }
+  { Common top bar height. Toolbar icons, date pickers and quick buttons are all centered vertically on it,
+    avoiding "icons too high, edit boxes too low". }
   TOPBAR_HEIGHT = 38;
 
 procedure Register;
@@ -432,8 +432,8 @@ begin
   end;
 end;
 
-{ 切换曲线实际绑定的数据源。不重建 TLineSeries、不动采集集合，
-  所以在历史与在线之间来回切不会有任何数据丢失或重建开销。 }
+{ Switches the data source a curve is actually bound to. The TLineSeries is not rebuilt and the acquisition
+  collection is untouched, so going back and forth between history and live loses no data and costs no rebuild. }
 procedure THMITrendCurve.SetDisplayMode(AHistory: Boolean);
 var
   target: TListChartSource;
@@ -467,7 +467,7 @@ begin
   if Assigned(FSeries) then
   begin
     FSeries.SeriesColor := FColor;
-    // 点默认跟随曲线色，改曲线色时同步刷新点标记。
+    // Points follow the curve color by default; refresh the point markers when the curve color changes.
     ApplyPointStyle;
   end;
   Changed(False);
@@ -496,8 +496,8 @@ begin
   if Assigned(FSeries) then
   begin
     FSeries.ShowPoints := FShowPoints;
-    // 首次打开点标记时也要把形状/大小/颜色应用上去，
-    // 否则 TAChart 默认的 4px 小方块几乎看不见。
+    // When point markers are turned on for the first time, apply shape/size/color too,
+    // otherwise TAChart's default 4px square is barely visible.
     ApplyPointStyle;
   end;
   Changed(False);
@@ -536,15 +536,15 @@ begin
   if not Assigned(FSeries) then Exit;
   p := FSeries.Pointer;
   p.Style := FPointStyle;
-  // HorizSize/VertSize 是半径，5 表示直径约 10px 的点。
+  // HorizSize/VertSize are radii: 5 means a point about 10px across.
   p.HorizSize := FPointSize;
   p.VertSize := FPointSize;
   p.Brush.Style := bsSolid;
   p.Pen.Width := 1;
   if FPointColor = clDefault then
   begin
-    // 跟随曲线颜色：ocBrush/ocPen 让 TAChart 用 series color 覆盖画刷
-    // 和画笔，圆点带同色边框，不会被 2px 连线盖住。
+    // Follow the curve color: ocBrush/ocPen make TAChart use the series color for brush
+    // and pen, so the dot has a border of the same color and is not hidden by a 2px line.
     p.OverrideColor := [ocBrush, ocPen];
     p.Brush.Color := FColor;
     p.Pen.Color := FColor;
@@ -616,11 +616,11 @@ begin
 
   FCurves := THMITrendCurves.Create;
   FMode := tmLive;
-  FTimeRange := 5000;       // 图表刷新周期：默认 5000 毫秒（5 秒）重绘一次
-  FMaxPoints := 3000;       // 每条曲线集合最多保留 3000 条记录
-  FMaxHistoryPoints := 3000; // 历史查询绘制上限，防长时间段卡死
+  FTimeRange := 5000;       // Chart refresh period: by default repaint every 5000 milliseconds (5 seconds)
+  FMaxPoints := 3000;       // Each curve collection keeps at most 3000 records
+  FMaxHistoryPoints := 3000; // Drawing limit of a history query, keeps long ranges from freezing
   FSampleInterval := 1000;
-  UpdateRefreshTicks;       // 刷新周期换算成"每采集几个点刷新一次"
+  UpdateRefreshTicks;       // Converts the refresh period into "refresh every N samples"
   FTickCount := 0;
   FShowToolbar := True;
   FShowLegend := True;
@@ -628,15 +628,15 @@ begin
   FShowDateMark := True;
   FDateMarkFormat := 'yyyy-mm-dd';
   FAutoAxis := True;
-  // 固定 Y 轴时使用的默认上下限。必须给一个合法区间：若两个字段都留 0，
-  // 用户只把 AutoAxis 设为 False 而不填上下限，TAChart 会把 Min=Max=0 的
-  // 退化范围按 DEFAULT_WIDTH=2 展开成 -1..1（见 tagraph.pas GetFullExtent），
-  // 看起来就像"最大只能到 ±1"。
+  // Default limits used when the Y axis is fixed. They must form a valid range: if both were left at 0
+  // and the user only set AutoAxis to False without limits, TAChart would expand the degenerate
+  // Min=Max=0 range by DEFAULT_WIDTH=2 to -1..1 (see GetFullExtent in tagraph.pas),
+  // which looks like "the maximum is stuck at +/-1".
   FAxisMin := 0;
   FAxisMax := 100;
-  FAxisStep := 0;        // 0 = 自动刻度
-  FAxisDecimals := -1;   // -1 = TAChart 自动小数位
-  // 历史查询区间与刷新周期无关，默认最近 1 小时。
+  FAxisStep := 0;        // 0 = automatic ticks
+  FAxisDecimals := -1;   // -1 = TAChart picks the decimals
+  // The history query range has nothing to do with the refresh period; default is the last hour.
   FHistoryStart := Now - 1 / 24;
   FHistoryEnd := Now;
 
@@ -644,16 +644,16 @@ begin
   FChart.Parent := Self;
   FChart.Align := alClient;
   FChart.Legend.Visible := FShowLegend;
-  // X 轴就一条规则：刻度直接来自曲线的数据集合。集合里每条记录是
-  // (采集时刻, 数值)，BottomAxis.Marks.Source 绑定到该集合后（见
-  // BindTimeMarkSource），每个时间标签都精确对应一个真实采集点，
-  // 不需要任何刻度数量/间距设置。
+  // The X axis has a single rule: the marks come straight from the curve collection. Each record is
+  // (acquisition time, value); once BottomAxis.Marks.Source is bound to that collection (see
+  // BindTimeMarkSource), each time label matches a real acquired sample exactly,
+  // and no mark count/spacing setting is needed.
   FChart.BottomAxis.Marks.Style := smsValue;
-  // TAChart 的 Marks.Format 用的是 Format() 占位符语法，不是日期格式串。
-  // 时间在 OnGetMarkText 里用 FormatDateTime 处理，这里保持默认占位符即可。
+  // TAChart Marks.Format uses Format() placeholders, not a date format string.
+  // Times are formatted with FormatDateTime in OnGetMarkText, so the default placeholder stays here.
   FChart.BottomAxis.OnGetMarkText := @GetMarkText;
-  FChart.BottomAxis.Title.Caption := '时间';
-  FChart.LeftAxis.Title.Caption := '数值';
+  FChart.BottomAxis.Title.Caption := 'Time';
+  FChart.LeftAxis.Title.Caption := 'Value';
   FYMarkSource := TListChartSource.Create(Self);
   FChart.OnMouseMove := @ChartMouseMove;
   FChart.OnDblClick := @ChartDblClick;
@@ -666,10 +666,10 @@ begin
   FHistoryBar.Align := alTop;
   FHistoryBar.Height := TOPBAR_HEIGHT;
   FHistoryBar.BevelOuter := bvNone;
-  // 顶栏容器：左边是在线/历史/组态/导出/PDF 图标工具栏，
-  // 右边紧挨着平铺历史查询控件（见 BuildHistoryBar）。
-  // 整条顶栏用统一中心线：工具栏按钮、标签、日期框、快捷按钮都按
-  // (TOPBAR_HEIGHT - 控件高度) / 2 计算 Top，图标与时间框才严格居中对齐。
+  // Top bar container: on the left the live/history/configuration/export/PDF icon toolbar,
+  // right next to it the history query controls (see BuildHistoryBar).
+  // The whole top bar shares one center line: toolbar buttons, labels, date pickers and quick buttons all
+  // compute Top as (TOPBAR_HEIGHT - control height) / 2, so icons and time pickers are exactly aligned.
   FHistoryControls := TPanel.Create(Self);
   FHistoryControls.Parent := FHistoryBar;
   FHistoryControls.Align := alClient;
@@ -683,25 +683,25 @@ begin
   FToolbar := TToolBar.Create(Self);
   FToolbar.Parent := FHistoryBar;
   FToolbar.Align := alLeft;
-  // 图标按钮：只显示图标、不显示文字，靠 Hint 悬停提示说明功能。
-  // TToolBar 统一用 ButtonWidth 控制按钮宽度，单个 TToolButton.Width 会被覆盖。
+  // Icon buttons: icon only, no text; the Hint explains the function on hover.
+  // TToolBar sets the button width through ButtonWidth; the Width of a single TToolButton is overridden.
   FToolbar.Images := FToolImages;
   FToolbar.ButtonWidth := 34;
   FToolbar.Width := 5 * 34 + 4;
   FToolbar.Height := TOPBAR_HEIGHT;
   FToolbar.ShowCaptions := False;
-  // 关键：默认 EdgeBorders=[ebTop]、ButtonHeight=22，按钮会贴着顶栏上沿排，
-  // 图标中心明显高于右侧日期框。去掉上边框、让按钮占满整行，
-  // 图标在按钮内垂直居中，中心就落在整条顶栏的中心线上。
+  // Important: by default EdgeBorders=[ebTop] and ButtonHeight=22 put the buttons against the top edge,
+  // with the icon centers clearly above the date pickers on the right. Removing the top border and letting the
+  // buttons fill the row centers the icons in the buttons, right on the center line of the top bar.
   FToolbar.EdgeBorders := [];
   FToolbar.AutoSize := False;
   FToolbar.ButtonHeight := TOPBAR_HEIGHT;
-  // LCL 的 ShowHint 会被 ParentShowHint 覆盖：显式关掉继承，提示才真正生效。
+  // LCL ShowHint is overridden by ParentShowHint: turn inheritance off explicitly so the hints work.
   FToolbar.ParentShowHint := False;
   FToolbar.ShowHint := True;
-  // 注意：TToolButton 是 TGraphicControl，点击时只触发按钮自己的 OnClick
-  // （Sender = 按钮），不会触发 TToolBar.OnClick。事件必须逐个绑到按钮上，
-  // 否则所有工具栏按钮（在线/历史/组态/导出/PDF）点击都没有反应。
+  // Note: TToolButton is a TGraphicControl; a click fires only the button's own OnClick
+  // (Sender = the button), never TToolBar.OnClick. The event must be bound to each button,
+  // otherwise none of the toolbar buttons (live/history/configuration/export/PDF) react to clicks.
 
   FStatusLabel := TLabel.Create(Self);
   FStatusLabel.Parent := Self;
@@ -721,8 +721,8 @@ end;
 destructor THMITrendViewer.Destroy;
 begin
   FUpdateTimer.Enabled := False;
-  // Marks.Source 指向曲线自己的数据集合，先断开引用再释放曲线，
-  // 避免 FChart 析构时访问已释放的对象。
+  // Marks.Source points to the curve's own data collection: drop the reference before freeing the curves,
+  // so FChart does not touch a freed object while being destroyed.
   if Assigned(FChart) then
     FChart.BottomAxis.Marks.Source := nil;
   FreeAndNil(FCurves);
@@ -736,8 +736,8 @@ var
   i, ix, iy: Integer;
   ang: Double;
 
-  { 图形仍按 16x16 基准坐标书写，统一缩放到 TOOL_ICON_SIZE。
-    放大时重绘而不是拉伸位图，边缘才不会发虚。 }
+  { Shapes are still written on the 16x16 base grid and scaled to TOOL_ICON_SIZE.
+    Redrawing instead of stretching a bitmap keeps the edges sharp when enlarged. }
   function Sc(V: Integer): Integer;
   begin
     Result := V * TOOL_ICON_SIZE div TOOL_ICON_BASE;
@@ -749,7 +749,7 @@ var
     bmp.Width := TOOL_ICON_SIZE;
     bmp.Height := TOOL_ICON_SIZE;
     bmp.Canvas.Brush.Style := bsSolid;
-    // 洋红作透明底色（下面图标都不用洋红），AddMasked 后只留下图形。
+    // Magenta is the transparent background (no icon below uses magenta); after AddMasked only the shape remains.
     bmp.Canvas.Brush.Color := clFuchsia;
     bmp.Canvas.FillRect(Rect(0, 0, TOOL_ICON_SIZE, TOOL_ICON_SIZE));
     bmp.Canvas.Pen.Width := 2;
@@ -763,7 +763,7 @@ var
 
 begin
   FToolImages.Clear;
-  // 0 在线：绿色圆 + 白色播放三角
+  // 0 live: green circle + white play triangle
   Prepare;
   bmp.Canvas.Brush.Color := clLime;
   bmp.Canvas.Pen.Color := clGreen;
@@ -773,7 +773,7 @@ begin
   bmp.Canvas.Polygon([Point(Sc(6), Sc(4)), Point(Sc(6), Sc(12)),
                       Point(Sc(12), Sc(8))]);
   Finish;
-  // 1 历史：时钟
+  // 1 history: clock
   Prepare;
   bmp.Canvas.Brush.Color := clWhite;
   bmp.Canvas.Pen.Color := clNavy;
@@ -783,7 +783,7 @@ begin
   bmp.Canvas.MoveTo(Sc(8), Sc(8));
   bmp.Canvas.LineTo(Sc(11), Sc(10));
   Finish;
-  // 2 组态：齿轮
+  // 2 configuration: gear
   Prepare;
   bmp.Canvas.Brush.Color := clSilver;
   bmp.Canvas.Pen.Color := clGray;
@@ -799,7 +799,7 @@ begin
   bmp.Canvas.Pen.Color := clGray;
   bmp.Canvas.Ellipse(Sc(6), Sc(6), Sc(10), Sc(10));
   Finish;
-  // 3 导出：表格 + 向下箭头
+  // 3 export: table + down arrow
   Prepare;
   bmp.Canvas.Brush.Color := clWhite;
   bmp.Canvas.Pen.Color := clGray;
@@ -814,7 +814,7 @@ begin
   bmp.Canvas.Polygon([Point(Sc(9), Sc(8)), Point(Sc(15), Sc(8)),
                       Point(Sc(12), Sc(14))]);
   Finish;
-  // 4 PDF：红底白字，与绿箭头（CSV）区分开
+  // 4 PDF: white text on red, distinct from the green arrow (CSV)
   Prepare;
   bmp.Canvas.Brush.Color := clRed;
   bmp.Canvas.Pen.Color := clMaroon;
@@ -833,7 +833,7 @@ procedure THMITrendViewer.BuildToolbar;
   begin
     Result := TToolButton.Create(FToolbar);
     Result.Parent := FToolbar;
-    Result.Caption := '';          // 纯图标按钮，文字改到 Hint 里
+    Result.Caption := '';          // Icon-only button, the text goes to the Hint
     Result.Hint := AHint;
     Result.ParentShowHint := False;
     Result.ShowHint := True;
@@ -845,11 +845,11 @@ procedure THMITrendViewer.BuildToolbar;
 begin
   while FToolbar.ButtonCount > 0 do
     FToolbar.Buttons[0].Free;
-  AddButton('在线：切换到实时模式', 0, 0);
-  AddButton('历史：切换到历史查询', 1, 1);
-  AddButton('组态：添加/删除曲线、设置颜色与点样式', 2, 2);
-  AddButton('导出：把曲线数据存成 CSV', 3, 3);
-  AddButton('PDF：把当前显示的曲线保存为 PDF', 4, 4);
+  AddButton('Live: switch to real-time mode', 0, 0);
+  AddButton('History: switch to history query', 1, 1);
+  AddButton('Configuration: add/remove curves, set colors and point styles', 2, 2);
+  AddButton('Export: save the curve data as CSV', 3, 3);
+  AddButton('PDF: save the chart as displayed to a PDF', 4, 4);
 end;
 
 procedure THMITrendViewer.ToolbarClick(Sender: TObject);
@@ -861,16 +861,16 @@ begin
   case btn.Tag of
     0: Mode := tmLive;
     1: Mode := tmHistory;
-    2: ShowConfigDialog;   // 保存 / 另存为 / 加载 / 打开配置都在该窗口内
-    3: ExportCSV;   // 内部含另存对话框、状态栏与结果提示
-    4: ExportPDF;   // 内部含另存对话框、状态栏与结果提示
+    2: ShowConfigDialog;   // Save / save as / load / open configuration are all in that window
+    3: ExportCSV;   // Includes the save dialog, the status bar and the result message
+    4: ExportPDF;   // Includes the save dialog, the status bar and the result message
   end;
 end;
 
 procedure THMITrendViewer.BuildHistoryBar;
 const
-  { 右侧控件统一高度与统一的垂直中心：所有控件的中心都落在
-    TOPBAR_HEIGHT/2 上，与左侧图标按钮的中心严格一致。 }
+  { The controls on the right share one height and one vertical center: every control is centered on
+    TOPBAR_HEIGHT/2, exactly like the icon buttons on the left. }
   CTRL_H = 26;
   CTRL_TOP = (TOPBAR_HEIGHT - CTRL_H) div 2;
 var
@@ -886,18 +886,18 @@ var
     Result.Width := 54;
     Result.Height := CTRL_H;
     Result.AutoSize := False;
-    Result.Layout := tlCenter;   // 文字在标签框内垂直居中
+    Result.Layout := tlCenter;   // Text centered vertically in the label box
     Inc(xHistory, 56);
   end;
 
   function AddPicker(ADateTime: TDateTime): TDateTimePicker;
   begin
-    // DateTimeCtrls 包的日期时间选择器：点右侧箭头弹日历，不用手工输入。
+    // Date/time picker from the DateTimeCtrls package: the arrow on the right opens a calendar, no typing needed.
     Result := TDateTimePicker.Create(FHistoryControls);
     Result.Parent := FHistoryControls;
     Result.Kind := dtkDateTime;
     Result.TimeFormat := tf24;
-    Result.TimeDisplay := tdHMS;   // 保留秒，和归档记录精度一致
+    Result.TimeDisplay := tdHMS;   // Keep seconds, the same precision as the archive records
     Result.Left := xHistory;
     Result.Top := CTRL_TOP;
     Result.Width := 165;
@@ -922,15 +922,15 @@ var
   end;
 
 begin
-  // 坐标相对 FHistoryControls（它占满工具栏右侧剩余空间）。
+  // Coordinates are relative to FHistoryControls (which fills the rest of the toolbar on the right).
   xHistory := 8;
-  AddLabel('开始时间');
+  AddLabel('Start');
   FHistoryStartPicker := AddPicker(FHistoryStart);
-  AddLabel('结束时间');
+  AddLabel('End');
   FHistoryEndPicker := AddPicker(FHistoryEnd);
-  AddButton('最近5分钟', 78, 5, @HistoryRecentClick);
-  AddButton('最近1小时', 78, 60, @HistoryRecentClick);
-  AddButton('查询 >>', 70, 0, @HistoryQueryClick);
+  AddButton('Last 5 min', 78, 5, @HistoryRecentClick);
+  AddButton('Last 1 hour', 78, 60, @HistoryRecentClick);
+  AddButton('Query >>', 70, 0, @HistoryQueryClick);
 end;
 
 procedure THMITrendViewer.HistoryRecentClick(Sender: TObject);
@@ -951,7 +951,7 @@ begin
   t1 := FHistoryEndPicker.DateTime;
   if t1 <= t0 then
   begin
-    FStatusLabel.Caption := '历史查询失败：结束时间必须大于开始时间。';
+    FStatusLabel.Caption := 'History query failed: end time must be after start time.';
     Exit;
   end;
   ZoomTo(t0, t1);
@@ -961,7 +961,7 @@ procedure THMITrendViewer.SetShowHistoryBar(AValue: Boolean);
 begin
   if FShowHistoryBar = AValue then Exit;
   FShowHistoryBar := AValue;
-  // 只隐藏查询控件，工具栏按钮仍然保留。
+  // Hide only the query controls; the toolbar buttons stay.
   if Assigned(FHistoryControls) then FHistoryControls.Visible := AValue;
 end;
 
@@ -973,21 +973,21 @@ begin
   FTickCount := FRefreshTicks;
   FChart.BottomAxis.OnGetMarkText := @GetMarkText;
   ApplyTimeAxis;
-  // 流式读取 lfm 属性时 setter 可能早于 FChart 建好，这里再统一套一次 Y 轴
-  // 范围（幂等），保证 AutoAxis/AxisMin/AxisMax 在启动时一定生效。
+  // While the lfm properties are streamed the setters may run before FChart exists; apply the Y-axis
+  // range once more here (idempotent) so AutoAxis/AxisMin/AxisMax always take effect at startup.
   ApplyAxis;
   FChart.Legend.Visible := FShowLegend;
   FToolbar.Visible := FShowToolbar;
-  // 历史查询区在 Loaded 时跟属性最终值对齐（lfm 流式赋值可能晚于 Create）。
+  // Align the history query area with the final property values in Loaded (lfm streaming may come after Create).
   FHistoryControls.Visible := FShowHistoryBar;
   FHistoryStartPicker.DateTime := FHistoryStart;
   FHistoryEndPicker.DateTime := FHistoryEnd;
-  // 设计期勾了 AutoLoadConfig 时，这里把 INI 里的曲线配置读进来，
-  // 省掉 FormCreate 里逐条 AddTag 的代码。LoadConfig 内部会自行重建曲线。
+  // With AutoLoadConfig checked at design time, the curve configuration is read from the INI here,
+  // replacing the AddTag calls in FormCreate. LoadConfig rebuilds the curves itself.
   if FAutoLoadConfig then LoadConfig;
   RebuildSeries;
-  // 采集定时器在两种模式下都要跑：历史模式只累积数据不重绘，
-  // 这样从历史切回在线时不会丢掉离开期间的数据（不会断层）。
+  // The acquisition timer runs in both modes: in history mode it only accumulates data without repainting,
+  // so no data from the time away is lost when switching back from history to live (no gap).
   FUpdateTimer.Enabled := True;
   if FMode = tmLive then
     UpdateLive
@@ -1017,8 +1017,8 @@ begin
   FMode := AValue;
   if FMode = tmLive then
   begin
-    // 切回在线：显示源换回采集集合（历史模式下它一直在增长，一条不少），
-    // 恢复 Range 驱动的滚动窗口，并立即刷新一次。
+    // Back to live: the display source goes back to the acquisition collection (it kept growing in history mode, nothing missing),
+    // restore the Range-driven scrolling window and refresh once right away.
     for i := 0 to FCurves.Count - 1 do
       FCurves.Items[i].SetDisplayMode(False);
     FTickCount := FRefreshTicks;
@@ -1027,10 +1027,10 @@ begin
   end
   else
   begin
-    // 切到历史：先把当前画面拷成快照，显示源切到快照集合。
-    // 采集集合保持不动、后台继续累积，所以这里既不清数据也不会断层。
-    // 在关闭 X 轴 Range 之前记下当前可视范围，切完再恢复，
-    // 让画面停在"点击历史那一刻"的样子，而不是跳成整段。
+    // To history: first copy the current chart as a snapshot and switch the display source to the snapshot collection.
+    // The acquisition collection is left alone and keeps accumulating, so nothing is cleared and there is no gap.
+    // Record the current visible range before turning off the X-axis Range and restore it after switching,
+    // so the chart stays as it was "the moment history was clicked" instead of jumping to the full range.
     keepMin := FChart.BottomAxis.Range.Min;
     keepMax := FChart.BottomAxis.Range.Max;
     hasData := keepMax > keepMin;
@@ -1039,7 +1039,7 @@ begin
       FCurves.Items[i].SnapshotLiveToHist;
       FCurves.Items[i].SetDisplayMode(True);
     end;
-    ApplyInteractionMode;   // 关掉 Range 驱动，改由 LogicalExtent 控制
+    ApplyInteractionMode;   // Turns off the Range driver; LogicalExtent takes over
     BindTimeMarkSource;
     FChart.ZoomFull(True);
     ext := FChart.LogicalExtent;
@@ -1052,7 +1052,7 @@ begin
     FChart.LogicalExtent := ext;
     FChart.Invalidate;
     FStatusLabel.Caption := Format(
-      '历史 · 已冻结当前画面（后台仍按 %d 毫秒采集）· 设好起止时间后点「查询 >>」查看归档数据',
+      'History - current frame frozen (still sampling every %d ms in the background) - set start/end and click "Query >>" to see archive data',
       [FSampleInterval]);
   end;
 end;
@@ -1062,7 +1062,7 @@ begin
   if AValue < 0 then AValue := 0;
   if FTimeRange = AValue then Exit;
   FTimeRange := AValue;
-  // 刷新周期变了：重新换算点数，并让下一次 tick 立刻刷新一次。
+  // The refresh period changed: recompute the sample count and refresh on the next tick right away.
   UpdateRefreshTicks;
   FTickCount := FRefreshTicks;
   if FMode = tmHistory then UpdateHistory;
@@ -1075,7 +1075,7 @@ begin
   if AValue < 1 then AValue := 1;
   if FMaxPoints = AValue then Exit;
   FMaxPoints := AValue;
-  // 调小上限时立即裁剪已有数据，避免旧数据滞留在集合里。
+  // When the limit is lowered, trim the existing data at once so old data does not linger in the collection.
   if Assigned(FCurves) then
     for i := 0 to FCurves.Count - 1 do
       TrimCurveToMaxPoints(FCurves.Items[i], FMaxPoints);
@@ -1087,7 +1087,7 @@ begin
   if AValue < 0 then AValue := 0;
   if FMaxHistoryPoints = AValue then Exit;
   FMaxHistoryPoints := AValue;
-  // 当前正在看历史时按新上限重新查询，立即看到效果。
+  // If history is being viewed, query again with the new limit so the effect is seen at once.
   if (FMode = tmHistory) and Assigned(FArchive) then UpdateHistory;
 end;
 
@@ -1097,7 +1097,7 @@ begin
   if FSampleInterval = AValue then Exit;
   FSampleInterval := AValue;
   FUpdateTimer.Interval := FSampleInterval;
-  // 采集周期变了，达到同一刷新周期所需的点数也跟着变。
+  // The acquisition period changed, so the sample count for the same refresh period changes too.
   UpdateRefreshTicks;
   FTickCount := 0;
 end;
@@ -1106,9 +1106,9 @@ procedure THMITrendViewer.UpdateRefreshTicks;
 var
   n: Integer;
 begin
-  // 把"刷新周期（毫秒）"换算成"每采集多少个点刷新一次"。
-  // 按点数计数与 TTimer 的实际抖动无关：设 1000 毫秒刷新 + 1000 毫秒采集时
-  // 就是每 1 个点刷新一次，不会因为某次 timer 早到而漏掉刷新。
+  // Converts the "refresh period (milliseconds)" into "refresh every N acquired samples".
+  // Counting samples is immune to the real TTimer jitter: with a 1000 ms refresh and 1000 ms acquisition
+  // it refreshes on every sample, and a timer firing a little early never skips a refresh.
   if FTimeRange <= 0 then
     n := 1
   else
@@ -1137,7 +1137,7 @@ procedure THMITrendViewer.SetTimeFormat(const AValue: string);
 begin
   if FTimeFormat = AValue then Exit;
   FTimeFormat := AValue;
-  // 标签文字在 OnGetMarkText 里按 FTimeFormat 生成，这里只需重画。
+  // The label text is built from FTimeFormat in OnGetMarkText; only a repaint is needed here.
   FChart.Invalidate;
 end;
 
@@ -1205,9 +1205,9 @@ var
   n, i: Integer;
 begin
   if (AMaxPoints <= 0) or (not Assigned(ACurve.Source)) then Exit;
-  // 集合里的记录按时间递增追加。它既是曲线数据又是 X 轴刻度源，若只增不减，
-  // 长时间运行会累积几十万条，既占内存又拖慢每次重绘。
-  // 超出 MaxPoints 时从头部（最早的记录）开始丢弃，即循环覆盖。
+  // Records are appended to the collection in increasing time. It is both the curve data and the X-axis mark source; if it only grew,
+  // a long run would pile up hundreds of thousands of records, using memory and slowing down every repaint.
+  // Beyond MaxPoints the oldest records at the head are dropped, i.e. circular overwrite.
   n := ACurve.Source.Count - AMaxPoints;
   if n <= 0 then Exit;
   ACurve.Source.BeginUpdate;
@@ -1225,8 +1225,8 @@ var
   src: TListChartSource;
   t0, t1: TDateTime;
 begin
-  // 在线模式的 X 轴范围 = 集合里实际数据的最早~最晚时刻，
-  // 这样刷新时画出来的就是集合里的全部记录，与刻度天然对齐。
+  // In live mode the X-axis range = earliest..latest time actually in the collection,
+  // so each refresh draws every record of the collection, naturally aligned with the marks.
   src := nil;
   for i := 0 to FCurves.Count - 1 do
     if Assigned(FCurves.Items[i].Source) and (FCurves.Items[i].Source.Count > 0) then
@@ -1240,7 +1240,7 @@ begin
 
   if src = nil then
   begin
-    // 还没有任何数据：先给一段空白时间轴，避免 Range 退化。
+    // No data yet: show an empty stretch of time axis first, so the Range does not degenerate.
     FChart.BottomAxis.Range.Min := ANow - 60 / 86400;
     FChart.BottomAxis.Range.Max := ANow;
     Exit;
@@ -1250,7 +1250,7 @@ begin
   t1 := src.Item[src.Count - 1]^.X;
   if t1 - t0 < 1 / 86400 then
   begin
-    // 只有一个点（或跨度不足 1 秒）：以该点为中心撑开一段可视范围。
+    // Only one point (or a span under 1 second): open a visible range centered on it.
     FChart.BottomAxis.Range.Min := t0 - 30 / 86400;
     FChart.BottomAxis.Range.Max := t0 + 30 / 86400;
   end
@@ -1265,15 +1265,15 @@ procedure THMITrendViewer.ApplyTimeAxis;
 var
   ip: TChartAxisIntervalParams;
 begin
-  // X 轴刻度完全由曲线的数据集合驱动（见 BindTimeMarkSource），不再用
-  // Intervals 自算 nice steps，也不需要任何"标签个数/间距"设置。
-  // 只保留两道自动防重叠：
-  // 1) aipUseMinLength：TAChart 遍历集合生成刻度时，按像素间距跳过
-  //    挨得太近的记录（ValuesInRange 里的 IsTooClose）；
-  // 2) opHideNeighbour：绘制时再隐藏仍会重叠的相邻时间文字。
+  // The X-axis marks are driven entirely by the curve collection (see BindTimeMarkSource); Intervals
+  // no longer computes nice steps, and no "label count/spacing" setting is needed.
+  // Only two automatic anti-overlap guards are kept:
+  // 1) aipUseMinLength: while TAChart walks the collection to make the marks it skips records
+  //    that are too close in pixels (IsTooClose in ValuesInRange);
+  // 2) opHideNeighbour: at drawing time, neighbouring time texts that would still overlap are hidden.
   ip := FChart.BottomAxis.Intervals;
   ip.Options := [aipUseMinLength];
-  // hh:nn:ss 文字约 55~60px，相邻刻度的像素间距下限取 65px。
+  // An hh:nn:ss text is about 55~60px wide; the minimum pixel distance between marks is 65px.
   ip.MinLength := 65;
   FChart.BottomAxis.Marks.OverlapPolicy := opHideNeighbour;
 end;
@@ -1284,12 +1284,12 @@ var
   src: TListChartSource;
 begin
   if not Assigned(FChart) then Exit;
-  // 曲线和 X 轴刻度读同一个集合：集合里每条记录是 (采集时刻, 数值)，
-  // TAChart 把记录的 X 值当作刻度值，OnGetMarkText 再格式化成时间文字，
-  // 因此每个时间标签都精确对应一个真实采集点，无需任何配置。
-  // 所有曲线在同一个 timer tick 里采样，时间戳一致，任意取一条即可。
-  // 注意必须取**当前正在显示的**集合：历史模式用历史/冻结集合，
-  // 在线模式用采集集合，否则刻度会和曲线对不上。
+  // The curve and the X-axis marks read the same collection: each record is (acquisition time, value);
+  // TAChart uses the record X as the mark value and OnGetMarkText formats it as time text,
+  // so every time label matches a real acquired sample exactly, with no configuration.
+  // All curves are sampled in the same timer tick with the same timestamp, so any one of them will do.
+  // Note: it must be the collection **currently displayed**: the history/frozen one in history mode,
+  // the acquisition one in live mode, otherwise marks and curves would not match.
   src := nil;
   for i := 0 to FCurves.Count - 1 do
     if Assigned(FCurves.Items[i].DisplaySource) and
@@ -1315,8 +1315,8 @@ var
   c: THMITrendCurve;
   inHist: Boolean;
 begin
-  // 先断开旧绑定：RemoveTag / RemoveAllTags / SetCurves 可能释放掉
-  // Marks.Source 当前指向的那条曲线的数据集合。
+  // Drop the old binding first: RemoveTag / RemoveAllTags / SetCurves may free
+  // the data collection of the curve Marks.Source currently points to.
   if Assigned(FChart) then
     FChart.BottomAxis.Marks.Source := nil;
   inHist := (FMode = tmHistory);
@@ -1329,12 +1329,12 @@ begin
       FChart.AddSeries(c.FSeries);
     end
     else
-      c.Series.Source := nil;   // 旧 Source 可能已随前一条曲线释放，先断开
-    // 重建后按当前模式重新指定数据源，避免历史模式下新曲线绑到采集集合。
+      c.Series.Source := nil;   // The old Source may have been freed with a previous curve; drop it first
+    // After rebuilding, set the data source for the current mode, so new curves are not bound to the acquisition collection in history mode.
     c.SetDisplayMode(inHist);
     ApplyCurveStyle(c);
   end;
-  // 曲线增删后重新把 X 轴刻度绑到当前第一条曲线的数据集合。
+  // After curves are added or removed, bind the X-axis marks again to the data collection of the current first curve.
   BindTimeMarkSource;
 end;
 
@@ -1358,13 +1358,13 @@ var
   ax: TChartAxis;
   fixed: Boolean;
 begin
-  // 只有"关闭自动缩放"且上下限合法时才固定 Y 轴范围。
-  // 若用户仅把 AutoAxis 设成 False 却没填 AxisMin/AxisMax（两者相等或
-  // 最大值更小），TAChart 会把退化范围展开成 -1..1，把曲线死死卡在 ±1。
-  // 这种情况直接退回自动缩放，避免锁死一个无意义的范围。
+  // The Y-axis range is fixed only when auto-scale is off and the limits are valid.
+  // If the user only set AutoAxis to False without filling AxisMin/AxisMax (both equal, or
+  // the maximum smaller), TAChart expands the degenerate range to -1..1 and pins the curves to +/-1.
+  // In that case fall back to auto-scale instead of locking a meaningless range.
   fixed := (not FAutoAxis) and (FAxisMax > FAxisMin);
-  // 对已存在的左/右数值轴都生效（曲线勾了 UseRightAxis 时用右轴）。
-  // 只遍历实际存在的轴，不主动创建 RightAxis，避免引用不存在的轴。
+  // Applies to the existing left/right value axes (curves with UseRightAxis checked use the right axis).
+  // Only axes that exist are visited; RightAxis is never created here, so no missing axis is referenced.
   for i := 0 to FChart.AxisList.Count - 1 do
   begin
     ax := FChart.AxisList[i];
@@ -1377,7 +1377,7 @@ begin
       ax.Range.Max := FAxisMax;
     end;
   end;
-  // Y 轴刻度分辨率（间隔 / 小数位）跟随范围一起套用。
+  // The Y-axis tick resolution (step / decimals) is applied together with the range.
   ApplyYAxisResolution;
 end;
 
@@ -1389,7 +1389,7 @@ var
   fmt: string;
 begin
   if not Assigned(FChart) then Exit;
-  // 每次重算都从空集合重建，避免多次刷新后刻度点重复。
+  // Rebuild from an empty collection every time, so repeated refreshes do not duplicate the tick values.
   FYMarkSource.Clear;
   step := FAxisStep;
   if (step > 0) and (step < 1e-12) then step := 1e-12;
@@ -1404,14 +1404,14 @@ begin
     ax := FChart.AxisList[i];
     if not (ax.Alignment in [calLeft, calRight]) then Continue;
 
-    // 小数位：TAChart 的 Marks.Format 走 Format()，第一个参数是数值本身。
-    // 对垂直轴取的是刻度值（见 tacustomsource.pas 的 ValuesInRange.Put），
-    // 因此 %.Nf 正好控制 Y 轴标签的小数位数；空串恢复默认自动格式。
+    // Decimals: TAChart Marks.Format goes through Format(), whose first argument is the value itself.
+    // For a vertical axis it is the tick value (see ValuesInRange.Put in tacustomsource.pas),
+    // so %.Nf sets the decimals of the Y-axis labels exactly; an empty string restores the automatic format.
     ax.Marks.Format := fmt;
 
     if step > 0 then
     begin
-      // 固定刻度间隔：按当前轴的实际显示范围，从 lo 起每隔 step 放一个刻度。
+      // Fixed tick step: from lo, one tick every step over the axis range actually displayed.
       lo := ax.Range.Min;
       hi := ax.Range.Max;
       if hi <= lo then
@@ -1424,12 +1424,12 @@ begin
         lo := 0;
         hi := 100;
       end;
-      // 最多 500 个刻度，防止 step 过小导致集合爆炸。
+      // At most 500 ticks, so a tiny step cannot blow up the collection.
       n := 0;
       v := Math.Ceil(lo / step) * step;
       while (v <= hi + step * 1e-6) and (n < 500) do
       begin
-        // ListChartSource 对垂直轴取 Y 值作刻度值，X 只作占位。
+        // For a vertical axis ListChartSource uses Y as the tick value; X is only a placeholder.
         FYMarkSource.Add(0, v);
         Inc(n);
         v := v + step;
@@ -1437,33 +1437,33 @@ begin
       ax.Marks.Source := FYMarkSource;
     end
     else
-      ax.Marks.Source := nil;  // 0 = 交回 TAChart 自动 nice steps
+      ax.Marks.Source := nil;  // 0 = back to TAChart automatic nice steps
   end;
 end;
 
 procedure THMITrendViewer.TimerElapsed(Sender: TObject);
 begin
-  { 采集定时器在历史模式下**不停**：每个 tick 仍然读 tag 并追加到采集集合，
-    只是不重绘图表（历史画面冻结在快照上）。这样切回在线时集合里
-    已经累积了离开期间的全部数据，曲线不会出现断层。 }
+  { The acquisition timer does **not stop** in history mode: every tick still reads the tags and appends to the acquisition collection,
+    it just does not repaint the chart (the history view stays frozen on the snapshot). So when switching back to live
+    the collection already holds everything from the time away, and the curve has no gap. }
   if FMode = tmLive then
     UpdateLive
   else
   begin
-    CollectLivePoints;      // 后台继续采集，保证切回在线无缝
-    TrimLiveCollections;    // 守住 MaxPoints，长时间停在历史也不无限增长
+    CollectLivePoints;      // Keep acquiring in the background, so switching back to live is seamless
+    TrimLiveCollections;    // Enforce MaxPoints, so a long stay in history mode does not grow without bound
   end;
 end;
 
-{ 只采集不刷新：读一次所有 tag 并追加到采集集合。
-  历史模式下每个 tick 调用，保证后台数据连续。
-  注意这里**不裁剪**：在线模式下 X 轴 Range 只在刷新时刻更新，
-  若每个 tick 就淘汰最旧点，两次刷新之间左边会出现空档
-  （见 UpdateLive 里的说明）。裁剪统一在各模式自己的刷新点做。
+{ Acquire without refreshing: read every tag once and append to the acquisition collection.
+  Called on every tick in history mode, so the background data stays continuous.
+  Note: **no trimming** here: in live mode the X-axis Range is only updated at refresh time;
+  dropping the oldest point on every tick would open an empty slot on the left between two refreshes
+  (see the explanation in UpdateLive). Each mode trims at its own refresh point.
 
-  去重：切回在线时 SetMode 会立即刷一次，若定时器刚好也触发，
-  会在几十毫秒内插两个几乎同时刻的点。距上一点不足采样周期 1/4
-  就跳过，避免图上出现重叠点。 }
+  De-duplication: SetMode refreshes at once when switching back to live; if the timer fires right then,
+  two points with almost the same time would be inserted within a few dozen milliseconds. A point closer than 1/4
+  of the sample period to the previous one is skipped, so no overlapping points appear on the chart. }
 procedure THMITrendViewer.CollectLivePoints;
 var
   i: Integer;
@@ -1473,7 +1473,7 @@ var
   minGap: Double;
 begin
   t := Now;
-  minGap := FSampleInterval / 4 / 86400000;   // 毫秒 → TDateTime(天)
+  minGap := FSampleInterval / 4 / 86400000;   // milliseconds -> TDateTime (days)
   for i := 0 to FCurves.Count - 1 do
   begin
     c := FCurves.Items[i];
@@ -1492,40 +1492,40 @@ var
   i, n: Integer;
   t: TDateTime;
 begin
-  // 1) 采集：每个 tick 都读一次 tag，把 (当前时间, 数值) 追加到采集集合。
-  //    这里**不做 MaxPoints 裁剪**。X 轴 Range 只在刷新时刻更新，
-  //    如果每个 tick 就按 MaxPoints 淘汰最旧的点，两次刷新之间集合左端
-  //    会不断前移、而 Range.Min 还停在旧位置，图表左边就会出现一段
-  //    没有数据的空档（空档随时间变宽，刷新时才跳回去）。
-  //    裁剪统一放到刷新时刻做，保证 Range.Min 对应的点始终留在集合里。
+  // 1) Acquire: every tick reads the tags and appends (current time, value) to the acquisition collection.
+  //    **No MaxPoints trimming** here. The X-axis Range is only updated at refresh time;
+  //    if every tick dropped the oldest points by MaxPoints, the left end of the collection would keep
+  //    moving forward between two refreshes while Range.Min stays at the old position, and the chart would show
+  //    an empty stretch on the left (getting wider over time, jumping back at the refresh).
+  //    Trimming happens only at refresh time, so the point at Range.Min always stays in the collection.
   CollectLivePoints;
   t := Now;
 
-  // 2) 刷新：按"采集点数"判断是否到达刷新周期（每 FRefreshTicks 个点刷新
-  //    一次），而不是用绝对时刻比较——TTimer 偶尔早到几毫秒会让
-  //    "t < 下次刷新时刻"成立，那一次刷新就被跳过，两次采集之间的旧点
-  //    被淘汰后左边就出现一个空档。点数计数不受定时器抖动影响。
+  // 2) Refresh: decide whether the refresh period was reached by counting samples (refresh every
+  //    FRefreshTicks samples), not by comparing absolute times -- a TTimer firing a few ms early makes
+  //    "t < next refresh time" true, that refresh is skipped, and once the old point between two samples
+  //    is dropped an empty slot appears on the left. Counting samples is not affected by timer jitter.
   Inc(FTickCount);
   if FTickCount < FRefreshTicks then
     Exit;
   FTickCount := 0;
 
-  // 在线模式：恢复 X 轴 Range 驱动，并清掉历史模式可能留下的缩放。
+  // Live mode: restore the Range-driven X axis and clear any zoom left over from history mode.
   ApplyInteractionMode;
 
-  // 先按 MaxPoints 裁掉最旧的记录，再取裁剪后的首尾当 X 轴范围，
-  // 这样刷新后的曲线正好铺满绘图区，左右都不会留空。
+  // First trim the oldest records by MaxPoints, then use the first/last of what is left as the X-axis range,
+  // so the refreshed curve fills the plot area exactly, with no empty space on either side.
   for i := 0 to FCurves.Count - 1 do
     TrimCurveToMaxPoints(FCurves.Items[i], FMaxPoints);
 
   ApplyLiveRange(t);
   ApplyAxis;
-  // 刻度源就是曲线集合本身，刷新后重新绑定一次（幂等），
-  // 保证曲线增删后仍指向有数据的那一条。
+  // The mark source is the curve collection itself; bind it again after the refresh (idempotent),
+  // so it still points to a curve with data after curves are added or removed.
   BindTimeMarkSource;
   FChart.Invalidate;
-  // 顺带显示当前集合点数：集满 MaxPoints 后就不再增长（最旧的被顶掉），
-  // 方便直接看出循环覆盖是否生效。
+  // Also show the current number of points: once the collection reaches MaxPoints it stops growing (the oldest are pushed out),
+  // which shows directly whether the circular overwrite works.
   n := 0;
   for i := 0 to FCurves.Count - 1 do
     if Assigned(FCurves.Items[i].Source) and (FCurves.Items[i].Source.Count > 0) then
@@ -1533,22 +1533,22 @@ begin
       n := FCurves.Items[i].Source.Count;
       Break;
     end;
-  FStatusLabel.Caption := Format('在线 · %d 条曲线 · 每 %d 毫秒采集 · 每 %d 毫秒刷新 · %d/%d 点',
+  FStatusLabel.Caption := Format('Live - %d curve(s) - sampling every %d ms - refresh every %d ms - %d/%d points',
     [FCurves.Count, FSampleInterval, FTimeRange, n, FMaxPoints]);
 end;
 
-{ 把长时间段查出的海量点抽稀到上限以内。
-  按时间等分成若干桶，每桶只保留数值最小和最大的两个点：这样峰谷不丢，
-  曲线形状与原始趋势一致，而点数从几万降到几千，绘制不再卡死。
-  输入本身按时间升序（QueryRaw 的 ORDER BY ts），所以输出也是升序。 }
+{ Decimates the huge number of points of a long query down to the limit.
+  The time span is split into equal buckets and each bucket keeps only its minimum and maximum: peaks and valleys are kept,
+  the curve has the same shape as the raw trend, and tens of thousands of points become a few thousand, so drawing no longer freezes.
+  The input is in ascending time order (ORDER BY ts in QueryRaw), so the output is ascending too. }
 function THMITrendViewer.EffectiveHistoryPoints(ACurve: THMITrendCurve): Integer;
 const
-  // Windows GDI 画虚线段是超线性的：实测 2500 段 psDash 会卡死主线程数十秒，
-  // 而实线 3000 点瞬间完成。非实线笔统一压到 500 点以内。
+  // Windows GDI draws dashed segments in super-linear time: 2500 psDash segments were measured to freeze the main thread for tens of seconds,
+  // while a solid line of 3000 points is instant. Non-solid pens are all limited to 500 points.
   DASHED_SAFE_POINTS = 500;
 begin
   Result := FMaxHistoryPoints;
-  if (Result <= 0) then Exit;  // 用户显式不限制
+  if (Result <= 0) then Exit;  // The user explicitly asked for no limit
   if ACurve.LineStyle <> psSolid then
     Result := Min(Result, DASHED_SAFE_POINTS);
 end;
@@ -1584,7 +1584,7 @@ begin
       if AValues[i] < AValues[imin] then imin := i;
       if AValues[i] > AValues[imax] then imax := i;
     end;
-    // 按原始时间顺序输出极值点，保证 X 单调。
+    // Emit the extreme points in their original time order, so X stays monotonic.
     if imin <= imax then
     begin
       if (k < maxPts) and (imin <> imax) then
@@ -1621,12 +1621,12 @@ var
   hasData: Boolean;
   ext: TDoubleRect;
 begin
-  // 模式相关的工具开关与 X 轴范围策略在这里统一处理（幂等），
-  // 这样 SetMode / ZoomTo / Loaded 各条路径进入历史模式都一致。
+  // The mode-dependent tool switches and X-axis range policy are handled here in one place (idempotent),
+  // so SetMode / ZoomTo / Loaded all enter history mode the same way.
   ApplyInteractionMode;
   if not Assigned(FArchive) then
   begin
-    FStatusLabel.Caption := '历史模式：未连接归档组件';
+    FStatusLabel.Caption := 'History mode: no archive component connected';
     Exit;
   end;
   hasData := False;
@@ -1635,12 +1635,12 @@ begin
   for i := 0 to FCurves.Count - 1 do
   begin
     c := FCurves.Items[i];
-    // 只动历史集合：采集集合（在线数据）完全不受影响，切回在线立刻可用。
+    // Only the history collection is touched: the acquisition collection (live data) is unaffected and usable at once when switching back to live.
     c.ClearHistPoints;
     c.SetDisplayMode(True);
     if FArchive.QueryRaw(c.TagName, FHistoryStart, FHistoryEnd, times, values) then
     begin
-      // 长时间段可能返回几万条：抽稀到上限内再画，且批量填充避免逐条 Notify。
+      // A long range may return tens of thousands of rows: decimate to the limit before drawing, and fill in bulk to avoid a Notify per row.
       DecimateHistory(times, values, EffectiveHistoryPoints(c), drawTimes, drawValues);
       c.BeginHistUpdate;
       try
@@ -1657,11 +1657,11 @@ begin
     end;
   end;
 
-  // 历史曲线的 X 轴按"实际查到的记录"缩放，而不是强用查询区间：
-  // 否则查 1 小时却只有十几秒数据时，所有点会挤在中间一个像素上，
-  // 看起来像是没有历史数据。只有一条记录时左右各留 30 秒，便于观察。
-  // 这里改用 LogicalExtent 而不是固定 Axis.Range：固定 Range 会把
-  // ChartTools 的缩放/平移裁掉，历史模式必须让可视范围可写。
+  // The X axis of history curves is scaled to the records actually found, not forced to the query range:
+  // otherwise a 1-hour query with only a dozen seconds of data would squeeze every point into one pixel in the middle,
+  // looking like there is no history at all. With a single record keep 30 seconds on each side, so it can be seen.
+  // LogicalExtent is used here instead of a fixed Axis.Range: a fixed Range would clip
+  // the ChartTools zoom/pan, and history mode needs a writable visible extent.
   if not hasData then
   begin
     minT := FHistoryStart;
@@ -1674,8 +1674,8 @@ begin
   end;
   ApplyAxis;
   BindTimeMarkSource;
-  // 先清掉上一次查询留下的缩放，让 TAChart 按当前数据 / Y 轴设置算出
-  // 完整逻辑范围，再把 X 覆盖成实际记录时间段，作为「还原整段」的基准。
+  // First clear the zoom left by the previous query, so TAChart computes the full logical extent from the current
+  // data / Y-axis settings, then override X with the actual record time span, the baseline for "restore full range".
   FChart.ZoomFull(True);
   ext := FChart.LogicalExtent;
   ext.a.X := minT;
@@ -1684,31 +1684,31 @@ begin
   FChart.LogicalExtent := ext;
   FChart.Invalidate;
   if hasData then
-    FStatusLabel.Caption := Format('历史 · %s ~ %s · %d 条曲线 · 数据 %s ~ %s',
+    FStatusLabel.Caption := Format('History - %s ~ %s - %d curve(s) - data %s ~ %s',
       [FormatDateTime('yyyy-mm-dd hh:nn:ss', FHistoryStart),
        FormatDateTime('hh:nn:ss', FHistoryEnd), FCurves.Count,
        FormatDateTime('hh:nn:ss', minT), FormatDateTime('hh:nn:ss', maxT)])
-      + ' · 滚轮缩放/左键框选/右键拖拽/双击还原'
+      + ' - wheel: zoom / left-drag: zoom box / right-drag: pan / double-click: restore'
   else
-    FStatusLabel.Caption := Format('历史 · %s ~ %s · %d 条曲线 · 无记录（检查归档 Active / TagName / 时间范围）',
+    FStatusLabel.Caption := Format('History - %s ~ %s - %d curve(s) - no records (check the archive Active / TagName / time range)',
       [FormatDateTime('yyyy-mm-dd hh:nn:ss', FHistoryStart),
        FormatDateTime('hh:nn:ss', FHistoryEnd), FCurves.Count])
-      + ' · 滚轮缩放/左键框选/右键拖拽/双击还原';
+      + ' - wheel: zoom / left-drag: zoom box / right-drag: pan / double-click: restore';
 end;
 
 procedure THMITrendViewer.RefreshData;
 begin
   if FMode = tmLive then
   begin
-    FTickCount := FRefreshTicks;   // 强制立即刷新，不等刷新周期
+    FTickCount := FRefreshTicks;   // Force an immediate refresh, without waiting for the refresh period
     UpdateLive;
   end
   else
     UpdateHistory;
 end;
 
-{ 历史模式下定时裁剪采集集合：长期停在历史时它会一直增长，
-  按 MaxPoints 循环覆盖即可，保留最近的数据供切回在线使用。 }
+{ Periodically trims the acquisition collection in history mode: it keeps growing during a long stay in history,
+  so circular overwrite by MaxPoints is enough, keeping the most recent data for when live mode returns. }
 procedure THMITrendViewer.TrimLiveCollections;
 var
   i: Integer;
@@ -1737,11 +1737,11 @@ begin
   if ATag <> nil then Result.TagName := ATag.Name;
   if ACaption <> '' then Result.Caption := ACaption
   else Result.Caption := Result.TagName;
-  // mod 优先级高于减号，必须加括号，否则第 9 条曲线起会数组越界。
+  // mod binds tighter than minus, so the parentheses are required, otherwise the 9th curve onward is out of the array bounds.
   Result.Color := Palette[(FCurves.Count - 1) mod Length(Palette)];
   RebuildSeries;
-  // 运行时用代码创建控件时 Loaded 不会触发，timer 不会启动。
-  // 这里在添加曲线后确保在线模式的采样 timer 已打开。
+  // When the control is created in code at runtime Loaded never fires, so the timer would not start.
+  // Make sure the live-mode sampling timer is on after a curve is added.
   if (FMode = tmLive) and not FUpdateTimer.Enabled then
     FUpdateTimer.Enabled := True;
 end;
@@ -1781,39 +1781,39 @@ end;
 
 procedure THMITrendViewer.BuildChartTools;
 begin
-  // 只有历史模式需要交互：滚轮以指针为中心缩放、左键框选放大、
-  // 右键拖拽平移。在线模式每个刷新周期都会重设范围，工具必须禁用，
-  // 否则用户的缩放会被下一次采集冲掉（切换见 ApplyInteractionMode）。
+  // Only history mode needs interaction: the wheel zooms around the pointer, left-drag zooms a box,
+  // right-drag pans. Live mode resets the range on every refresh, so the tools must be disabled there,
+  // otherwise the user's zoom would be wiped out by the next acquisition (switched in ApplyInteractionMode).
   FChartTools := TChartToolset.Create(FChart);
   FChart.Toolset := FChartTools;
 
   FZoomWheel := TZoomMouseWheelTool.Create(FChart);
   FZoomWheel.Toolset := FChartTools;
   FZoomWheel.Shift := [];
-  // TAChart 默认 ZoomFactor=1.0 等于不缩放，必须显式给步长。
-  // 其 MouseWheelUp 用 1/ZoomFactor、MouseWheelDown 用 ZoomFactor，
-  // 取 <1 才能让「向上滚 = 放大」符合通常习惯。
+  // The TAChart default ZoomFactor=1.0 means no zoom; a step must be given explicitly.
+  // Its MouseWheelUp uses 1/ZoomFactor and MouseWheelDown uses ZoomFactor,
+  // so a value < 1 is needed for the usual "scroll up = zoom in".
   FZoomWheel.ZoomFactor := 1 / 1.2;
-  // Y 方向的因子 = ZoomFactor*ZoomRatio（向上时再除以 ZoomRatio），
-  // 令其恒等于 1，滚轮就只缩放时间轴，Y 轴刻度不会被连带放大/挤乱。
+  // The Y factor = ZoomFactor*ZoomRatio (divided by ZoomRatio when scrolling up);
+  // keeping it at exactly 1 makes the wheel zoom only the time axis, leaving the Y-axis ticks alone.
   FZoomWheel.ZoomRatio := 1 / FZoomWheel.ZoomFactor;
-  FZoomWheel.FixedPoint := True;   // 以鼠标所在位置为缩放中心
+  FZoomWheel.FixedPoint := True;   // Zoom around the mouse position
   FZoomWheel.Enabled := False;
 
   FZoomDrag := TZoomDragTool.Create(FChart);
   FZoomDrag.Toolset := FChartTools;
   FZoomDrag.Shift := [ssLeft];
-  // 框选只放大时间轴：Y 固定为完整数据范围，避免纵向被一起拉伸。
+  // The zoom box zooms only the time axis: Y stays at the full data range, so it is not stretched vertically.
   FZoomDrag.RatioLimit := zrlFixedY;
-  // 默认 RestoreExtentOn 含 zreClick（左键单击即还原），容易误触；
-  // 还原统一交给双击，这里全部关掉。
+  // The default RestoreExtentOn includes zreClick (a single left click restores), which is easy to hit by accident;
+  // restoring is left to the double-click, so all of these are turned off here.
   FZoomDrag.RestoreExtentOn := [];
   FZoomDrag.Enabled := False;
 
   FPanDrag := TPanDragTool.Create(FChart);
   FPanDrag.Toolset := FChartTools;
   FPanDrag.Shift := [ssRight];
-  FPanDrag.Directions := [pdLeft, pdRight];  // 只沿时间轴左右平移
+  FPanDrag.Directions := [pdLeft, pdRight];  // Pan left/right along the time axis only
   FPanDrag.Enabled := False;
 end;
 
@@ -1828,14 +1828,14 @@ begin
   FPanDrag.Enabled := inHistory;
   if inHistory then
   begin
-    // 固定 Axis.Range 会把 ChartTools 改动的可视范围裁掉，历史模式
-    // 必须关掉 X 轴 Range，改由 LogicalExtent 控制（见 UpdateHistory）。
+    // A fixed Axis.Range would clip the visible range changed by ChartTools, so history mode
+    // must turn off the X-axis Range and let LogicalExtent drive it (see UpdateHistory).
     FChart.BottomAxis.Range.UseMin := False;
     FChart.BottomAxis.Range.UseMax := False;
   end
   else
   begin
-    // 回到在线：恢复 Range 驱动的滚动窗口，并清掉历史模式留下的缩放。
+    // Back to live: restore the Range-driven scrolling window and clear the zoom left by history mode.
     FChart.BottomAxis.Range.UseMin := True;
     FChart.BottomAxis.Range.UseMax := True;
     FChart.ZoomFull(True);
@@ -1846,7 +1846,7 @@ procedure THMITrendViewer.ResetHistoryView;
 begin
   if not Assigned(FChart) then Exit;
   FChart.LogicalExtent := FHistoryFullExtent;
-  FStatusLabel.Caption := '历史 · 已还原整段 · 滚轮缩放 / 左键框选 / 右键拖拽平移 / 双击还原';
+  FStatusLabel.Caption := 'History - full range restored - wheel: zoom / left-drag: zoom box / right-drag: pan / double-click: restore';
 end;
 
 procedure THMITrendViewer.ChartDblClick(Sender: TObject);
@@ -1858,17 +1858,17 @@ procedure THMITrendViewer.ZoomTo(AStartTime, AEndTime: TDateTime);
 begin
   FHistoryStart := AStartTime;
   FHistoryEnd := AEndTime;
-  // 组态窗口 / 代码调用 ZoomTo 时，同步主界面工具栏上的查询框。
+  // When the configuration window or code calls ZoomTo, keep the query pickers on the main toolbar in sync.
   if Assigned(FHistoryStartPicker) then
   begin
     FHistoryStartPicker.DateTime := AStartTime;
     FHistoryEndPicker.DateTime := AEndTime;
   end;
-  // 走 SetMode 而不是直接写 FMode：SetMode 会切换显示源到历史集合，
-  // 直接赋值会让图表仍绑在采集集合上，查询结果看不见。
+  // Go through SetMode instead of writing FMode directly: SetMode switches the display source to the history collection;
+  // a plain assignment would leave the chart bound to the acquisition collection and the query result would not show.
   if FMode <> tmHistory then
     Mode := tmHistory;
-  // 采集定时器在历史模式下照常运行（只累积不重绘），切回在线即可接上。
+  // The acquisition timer keeps running in history mode (accumulating without repainting), so live mode picks up where it left.
   FUpdateTimer.Enabled := True;
   UpdateHistory;
 end;
@@ -1881,19 +1881,19 @@ begin
   v := FChart.LeftAxis.Range.Min +
        (FChart.LeftAxis.Range.Max - FChart.LeftAxis.Range.Min) *
        (1 - Y / Max(1, FChart.ClientHeight));
-  FStatusLabel.Caption := Format('在线 · %d 条曲线 · 指针值 %.3f', [FCurves.Count, v]);
+  FStatusLabel.Caption := Format('Live - %d curve(s) - value at pointer %.3f', [FCurves.Count, v]);
 end;
 
 procedure THMITrendViewer.GetMarkText(Sender: TObject; var AText: String;
   AMark: Double);
 begin
-  // X 轴刻度值是 TDateTime 浮点，用日期格式串转成时间文字。
-  // 只处理时间轴（Sender 为 BottomAxis），其它轴沿用默认。
+  // The X-axis mark values are TDateTime floats, turned into time text with a date format string.
+  // Only the time axis is handled (Sender is BottomAxis); other axes keep the default.
   if Sender <> FChart.BottomAxis then Exit;
   AText := FormatDateTime(FTimeFormat, AMark);
-  // 时间刻度下方再显示一行年份+月日。TAChart 的标签绘制原生支持换行：
-  // TextExtent 会把多行高度算进去，绘制时按行依次输出，第一行在上、第二行在下，
-  // 所以此处把时间放第一行、日期放第二行即可，无需自定义绘制或额外组件。
+  // A year + month-day row below the time marks. TAChart label drawing supports line breaks natively:
+  // TextExtent includes the height of every line, and the lines are drawn in order, the first on top and the second below,
+  // so putting the time on the first line and the date on the second is enough, with no custom drawing or extra component.
   if FShowDateMark then
     AText := AText + LineEnding + FormatDateTime(FDateMarkFormat, AMark);
 end;
@@ -1948,7 +1948,7 @@ begin
     ini.Free;
   end;
   if Assigned(FStatusLabel) then
-    FStatusLabel.Caption := '已保存曲线配置到：' + fn;
+    FStatusLabel.Caption := 'Curve configuration saved to: ' + fn;
 end;
 
 procedure THMITrendViewer.LoadConfig(const AFileName: string);
@@ -1964,14 +1964,14 @@ begin
   if not FileExists(fn) then
   begin
     if Assigned(FStatusLabel) then
-      FStatusLabel.Caption := '配置文件不存在：' + fn;
+      FStatusLabel.Caption := 'Configuration file not found: ' + fn;
     Exit;
   end;
   ini := TIniFile.Create(fn);
   try
     FMode := THMITrendMode(ini.ReadInteger('General', 'Mode', Ord(FMode)));
-    // TimeRange 的单位已由秒改为毫秒，键名加 Ms 区分。
-    // 老配置只有 'TimeRange'（秒），读到时乘 1000 迁移过来。
+    // The TimeRange unit changed from seconds to milliseconds; the key name got an Ms suffix to tell them apart.
+    // Old configurations only have 'TimeRange' (seconds), which is migrated by multiplying by 1000.
     if ini.ValueExists('General', 'TimeRangeMs') then
       FTimeRange := ini.ReadInteger('General', 'TimeRangeMs', FTimeRange)
     else if ini.ValueExists('General', 'TimeRange') then
@@ -1979,7 +1979,7 @@ begin
     if FTimeRange < 0 then FTimeRange := 0;
     FMaxPoints := ini.ReadInteger('General', 'MaxPoints', FMaxPoints);
     if FMaxPoints < 1 then FMaxPoints := 1;
-    // Y 轴范围：直接赋字段（不走 setter），最后统一 ApplyAxis 一次即可。
+    // Y-axis range: assigned to the fields directly (not through the setters); a single ApplyAxis at the end is enough.
     FAutoAxis := ini.ReadBool('General', 'AutoAxis', FAutoAxis);
     FAxisMin := ini.ReadFloat('General', 'AxisMin', FAxisMin);
     FAxisMax := ini.ReadFloat('General', 'AxisMax', FAxisMax);
@@ -1987,7 +1987,7 @@ begin
     if FAxisStep < 0 then FAxisStep := 0;
     FAxisDecimals := ini.ReadInteger('General', 'AxisDecimals', FAxisDecimals);
     if (FAxisDecimals < -1) or (FAxisDecimals > 6) then FAxisDecimals := -1;
-    // 配置里的 TimeRange 是直接赋给字段的（不走 setter），这里补一次换算。
+    // The TimeRange from the configuration was assigned to the field directly (no setter), so convert it here.
     UpdateRefreshTicks;
     FTickCount := 0;
     n := ini.ReadInteger('General', 'Count', 0);
@@ -2008,8 +2008,8 @@ begin
       c.PointColor := TColor(ini.ReadInteger(s, 'PointColor', Integer(clDefault)));
       c.UseRightAxis := ini.ReadBool(s, 'UseRightAxis', False);
       c.Visible := ini.ReadBool(s, 'Visible', True);
-      // INI 里存的是标签名而不是组件引用。重新按名字把窗体上的
-      // TPLCNumber 绑回曲线，否则「重载」后曲线没有数据源、不会再采样。
+      // The INI stores tag names, not component references. Bind the TPLCNumber tags of the form
+      // back to the curves by name, otherwise after a reload the curves have no data source and stop sampling.
       if (c.TagName <> '') and (Owner <> nil) then
       begin
         comp := Owner.FindComponent(c.TagName);
@@ -2023,7 +2023,7 @@ begin
     ini.Free;
   end;
   if Assigned(FStatusLabel) then
-    FStatusLabel.Caption := '已从 INI 重载曲线配置：' + fn;
+    FStatusLabel.Caption := 'Curve configuration reloaded from INI: ' + fn;
 end;
 
 procedure THMITrendViewer.ExportCSV(const AFileName: string);
@@ -2065,15 +2065,15 @@ var
     if ii < R then SortDoubles(A, ii, R);
   end;
 
-  { CSV 数值统一用小数点：某些区域设置下 DecimalSeparator 是逗号，
-    直接用 FloatToStr 会把一个数拆成两列。 }
+  { CSV numbers always use a decimal point: in some locales DecimalSeparator is a comma,
+    and FloatToStr would split one number into two columns. }
   function CsvFloat(V: Double): string;
   begin
     Result := StringReplace(FloatToStr(V),
       DefaultFormatSettings.DecimalSeparator, '.', [rfReplaceAll]);
   end;
 
-  { 曲线标题里可能带逗号/引号/换行，按 CSV 规则加双引号。 }
+  { Curve titles may contain commas/quotes/line breaks; quote them following the CSV rules. }
   function CsvQuote(const S: string): string;
   begin
     if (Pos(',', S) > 0) or (Pos('"', S) > 0) or
@@ -2088,15 +2088,15 @@ begin
   curveVals := nil;
   allTimes := nil;
   uniqTimes := nil;
-  { 工具栏按钮调用时走另存对话框并弹结果提示；代码里带文件名调用时
-    保持静默，只更新状态栏，便于自动化/批处理使用。 }
+  { Called from the toolbar button it goes through the save dialog and shows the result; called from code with a file name
+    it stays silent and only updates the status bar, for automation/batch use. }
   interactive := (AFileName = '');
   fn := AFileName;
   if interactive then
   begin
     dlg := TSaveDialog.Create(Self);
     try
-      dlg.Filter := 'CSV 数据 (*.csv)|*.csv|所有文件 (*.*)|*.*';
+      dlg.Filter := 'CSV data (*.csv)|*.csv|All files (*.*)|*.*';
       dlg.DefaultExt := 'csv';
       dlg.FileName := ChangeFileExt(ParamStr(0), '.trend.csv');
       dlg.Options := dlg.Options + [ofOverwritePrompt];
@@ -2107,16 +2107,16 @@ begin
     end;
   end;
 
-  { 在线/历史两种模式都从曲线自己的 TListChartSource 取数：
-    在线是采集集合，历史是本次查询填充进来的记录。这样导出的是
-    "当前图上看到的数据"，也不再依赖归档组件的 Active 状态。 }
+  { Both live and history modes read from the curve's own TListChartSource:
+    the acquisition collection in live mode, the rows filled by the last query in history mode. So the export is
+    "the data currently on the chart", and it no longer depends on the Active state of the archive component. }
   SetLength(curveTimes, FCurves.Count);
   SetLength(curveVals, FCurves.Count);
   total := 0;
   for i := 0 to FCurves.Count - 1 do
   begin
     c := FCurves.Items[i];
-    // 导出"当前图上的"数据：在线取采集集合，历史取快照/查询集合。
+    // Export the data "currently on the chart": the acquisition collection in live mode, the snapshot/query collection in history mode.
     src := c.DisplaySource;
     if not Assigned(src) then Continue;
     SetLength(curveTimes[i], src.Count);
@@ -2131,16 +2131,16 @@ begin
   if total = 0 then
   begin
     if Assigned(FStatusLabel) then
-      FStatusLabel.Caption := '导出：当前没有可导出的数据';
+      FStatusLabel.Caption := 'Export: no data to export';
     if interactive then
-      ShowMessage('当前没有可导出的数据。' + LineEnding +
-        '在线模式请先运行采集；历史模式请先查询到记录。');
+      ShowMessage('There is no data to export.' + LineEnding +
+        'In live mode let the acquisition run first; in history mode query some records first.');
     Exit;
   end;
 
-  { 把所有曲线的时间点合成一列：在线模式同一 tick 的时间戳完全相同，
-    1.5ms 容差去重后每行各曲线都有值；历史模式不同 tag 的采样时刻
-    若有偏差，则缺值的那一列留空，仍是标准宽表。 }
+  { Merge the time points of all curves into one column: in live mode the timestamps of one tick are identical,
+    so after de-duplication with a 1.5 ms tolerance every row has a value for every curve; in history mode, if the
+    sampling times of different tags differ, the missing column is left empty, still a standard wide table. }
   SetLength(allTimes, total);
   k := 0;
   for i := 0 to FCurves.Count - 1 do
@@ -2150,7 +2150,7 @@ begin
       Inc(k);
     end;
   SortDoubles(allTimes, 0, High(allTimes));
-  tol := 1.5 / 86400000;   // 1.5 毫秒，TDateTime 以天为单位
+  tol := 1.5 / 86400000;   // 1.5 milliseconds; TDateTime is in days
   SetLength(uniqTimes, total);
   rows := 0;
   for j := 0 to High(allTimes) do
@@ -2174,8 +2174,8 @@ begin
       for i := 0 to FCurves.Count - 1 do
       begin
         s := '';
-        { 同一时间容差内若有多条记录（例如控件启动时已采到一个点），
-          取最后一条即最新的值，避免命中旧值。 }
+        { If several records fall within the same time tolerance (e.g. a point already sampled when the control started),
+          take the last one, i.e. the newest value, so an old value is not picked. }
         for k := 0 to High(curveTimes[i]) do
           if Abs(curveTimes[i][k] - t) <= tol then
             s := CsvFloat(curveVals[i][k]);
@@ -2187,7 +2187,7 @@ begin
     try
       fs := TFileStream.Create(fn, fmCreate);
       try
-        { UTF-8 BOM，Excel 打开时中文曲线标题不乱码 }
+        { UTF-8 BOM, so Excel shows non-ASCII curve titles correctly }
         bom := #$EF#$BB#$BF;
         fs.WriteBuffer(bom[1], 3);
         s := f.Text;
@@ -2199,14 +2199,14 @@ begin
       on E: Exception do
       begin
         if Assigned(FStatusLabel) then
-          FStatusLabel.Caption := '导出失败：' + E.Message;
+          FStatusLabel.Caption := 'Export failed: ' + E.Message;
         if interactive then
-          ShowMessage('导出失败：' + E.Message + '（可换到可写目录再试）');
+          ShowMessage('Export failed: ' + E.Message + ' (try again in a writable folder)');
         Exit;
       end;
     end;
 
-    msg := Format('已导出 %d 行 / %d 条曲线到：%s',
+    msg := Format('Exported %d row(s) / %d curve(s) to: %s',
       [rows, FCurves.Count, fn]);
     if Assigned(FStatusLabel) then FStatusLabel.Caption := msg;
     if interactive then ShowMessage(msg);
@@ -2215,7 +2215,7 @@ begin
   end;
 end;
 
-{ PDF 文本里的括号和反斜杠要转义；标题只用 ASCII，Helvetica 可直接显示。 }
+{ Parentheses and backslashes in PDF text must be escaped; the title is ASCII only, so Helvetica shows it directly. }
 function PdfEscapeText(const S: string): string;
 begin
   Result := StringReplace(S, '\', '\\', [rfReplaceAll]);
@@ -2223,9 +2223,9 @@ begin
   Result := StringReplace(Result, ')', '\)', [rfReplaceAll]);
 end;
 
-{ 把 24 位位图写成单页 PDF：位图用 zlib(FlateDecode) 无损嵌入，页面按
-  96dpi（0.75pt/px）铺满图像，上方留一行 Helvetica 说明文字。不依赖任何
-  PDF 组件包，生成的 PDF 任何阅读器都能打开。 }
+{ Writes a 24-bit bitmap as a single-page PDF: the bitmap is embedded losslessly with zlib (FlateDecode), the page is
+  96 dpi (0.75 pt/px) filled by the image, with one line of Helvetica caption above. No PDF component
+  package is needed, and any reader can open the PDF. }
 procedure WriteChartPDF(const AFileName: string; ABmp: TBitmap;
   const ATitle: string);
 var
@@ -2272,13 +2272,13 @@ begin
   bmpStream := TMemoryStream.Create;
   comp := TMemoryStream.Create;
   try
-    { 不直接读 ScanLine：LCL 的 TBitmap 改 PixelFormat 后 ScanLine 会读到
-      全 0。改成把位图写成标准 BMP 流，再按 DIB 自己解析像素，最稳妥。 }
+    { Do not read ScanLine directly: after PixelFormat is changed on an LCL TBitmap, ScanLine reads
+      all zeros. Instead the bitmap is written as a standard BMP stream and its DIB pixels are parsed here, the safest way. }
     ABmp.SaveToStream(bmpStream);
     hdr := PByte(bmpStream.Memory);
     if (bmpStream.Size < 54) or (PByte(hdr)^ <> Ord('B')) or
        (PByte(hdr + 1)^ <> Ord('M')) then
-      raise Exception.Create('图表位图格式不受支持（不是 BMP）');
+      raise Exception.Create('Chart bitmap format not supported (not a BMP)');
     offBits := PLongWord(hdr + 10)^;
     w := PInteger(hdr + 18)^;
     bmpH := PInteger(hdr + 22)^;
@@ -2286,12 +2286,12 @@ begin
     bytesPerPixel := PWord(hdr + 28)^ div 8;
     compression := PInteger(hdr + 30)^;
     if (w <= 0) or (h <= 0) or (bytesPerPixel < 3) or (compression <> 0) then
-      raise Exception.Create('图表位图格式不受支持（需未压缩 24/32 位 BMP）');
+      raise Exception.Create('Chart bitmap format not supported (an uncompressed 24/32-bit BMP is needed)');
     rowBytes := ((w * bytesPerPixel * 8 + 31) div 32) * 4;
     if offBits + LongWord(rowBytes) * LongWord(h) > LongWord(bmpStream.Size) then
-      raise Exception.Create('图表位图数据不完整');
+      raise Exception.Create('Chart bitmap data is incomplete');
 
-    { BMP 默认自下而上、BGR 顺序；PDF 图像第一行是顶部、RGB 顺序。 }
+    { BMP is bottom-up and BGR by default; the first row of a PDF image is the top one, in RGB. }
     SetLength(rgb, w * h * 3);
     k := 0;
     for y := 0 to h - 1 do
@@ -2310,7 +2310,7 @@ begin
     try
       cs.Write(rgb[0], Length(rgb));
     finally
-      cs.Free;   // 析构时把 zlib 缓冲 flush 到 comp
+      cs.Free;   // Destroying it flushes the zlib buffer to comp
     end;
 
     dispW := w * 0.75;
@@ -2375,7 +2375,7 @@ begin
   begin
     dlg := TSaveDialog.Create(Self);
     try
-      dlg.Filter := 'PDF 文档 (*.pdf)|*.pdf|所有文件 (*.*)|*.*';
+      dlg.Filter := 'PDF document (*.pdf)|*.pdf|All files (*.*)|*.*';
       dlg.DefaultExt := 'pdf';
       dlg.FileName := ChangeFileExt(ParamStr(0), '.trend.pdf');
       dlg.Options := dlg.Options + [ofOverwritePrompt];
@@ -2386,8 +2386,8 @@ begin
     end;
   end;
 
-  { SaveToImage 把图表按当前可视范围（含坐标轴、图例、曲线）画到位图，
-    历史模式下即为当前缩放后的视图。 }
+  { SaveToImage paints the chart with its current visible range (axes, legend, curves) into the bitmap;
+    in history mode that is the current zoomed view. }
   bmp := FChart.SaveToImage(TBitmap);
   try
     if FMode = tmLive then
@@ -2402,13 +2402,13 @@ begin
       on E: Exception do
       begin
         if Assigned(FStatusLabel) then
-          FStatusLabel.Caption := 'PDF 导出失败：' + E.Message;
+          FStatusLabel.Caption := 'PDF export failed: ' + E.Message;
         if interactive then
-          ShowMessage('PDF 导出失败：' + E.Message + '（可换到可写目录再试）');
+          ShowMessage('PDF export failed: ' + E.Message + ' (try again in a writable folder)');
         Exit;
       end;
     end;
-    msg := Format('已保存当前曲线为 PDF：%s', [fn]);
+    msg := Format('Current chart saved as PDF: %s', [fn]);
     if Assigned(FStatusLabel) then FStatusLabel.Caption := msg;
     if interactive then ShowMessage(msg);
   finally

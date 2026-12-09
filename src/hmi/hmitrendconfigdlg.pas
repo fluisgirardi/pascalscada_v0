@@ -6,18 +6,18 @@
   visibility) in a window instead of writing code. Configurations can be saved
   to / loaded from an INI file, so the setup survives an application restart.
 
-  Chinese notes:
-  - 运行时扫描窗体上已创建的 TPLCNumber 标签，可多选批量加入趋势控件。
-  - 颜色支持系统标准色下拉 + TColorDialog 自定义任意颜色。
-  - 「应用到全部曲线」把当前曲线的样式一次套到所有曲线，曲线多时不用逐条设。
-  - 窗口底部可设置 Y 轴范围：自动缩放 / 固定 AxisMin~AxisMax，随 INI 一起保存。
-  - 保存/加载 INI 后可删除 FormCreate 里 AddTag 之类的代码。
-  - 界面由 BuildUI 建控件、InitViewer 填数据，均在 FViewer 赋值后显式调用，
-    避免 CreateNew 的 OnCreate 触发过早导致列表为空。
+  Notes:
+  - At runtime the TPLCNumber tags already created on the form are listed; several can be selected and added to the trend viewer at once.
+  - Colors: dropdown with the standard system colors + TColorDialog for any custom color.
+  - "Apply to all curves" copies the style of the current curve to every curve, so many curves need not be set one by one.
+  - The bottom of the window sets the Y-axis range: auto-scale / fixed AxisMin~AxisMax, saved with the INI.
+  - Once the INI is saved/loaded, code such as AddTag in FormCreate can be removed.
+  - BuildUI creates the controls and InitViewer fills in the data, both called explicitly after FViewer is assigned,
+    so that an early OnCreate from CreateNew cannot leave the lists empty.
 
-  测试完成（2026-12-07）：
-  本单元已完成功能验证（批量添加、自定义颜色、样式套用、Y 轴范围/分辨率、
-  保存/加载 INI），可用于生产环境；详见《PascalSCADA 中文使用手册》第 33 章。
+  Testing complete (2026-12-07):
+  this unit has been functionally verified (batch add, custom colors, style copy, Y-axis range/resolution,
+  INI save/load) and is ready for production; see docs/trend_viewer_en.md.
 }
 unit hmitrendconfigdlg;
 
@@ -131,15 +131,15 @@ type
 
 const
   ColorNames: array[0..15] of string = (
-    '蓝', '红', '绿', '黄', '紫', '青', '品红', '亮绿',
-    '天蓝', '深蓝', '橄榄', '栗色', '灰', '银灰', '白', '黑');
+    'Blue', 'Red', 'Green', 'Yellow', 'Purple', 'Teal', 'Fuchsia', 'Lime',
+    'Aqua', 'Navy', 'Olive', 'Maroon', 'Gray', 'Silver', 'White', 'Black');
   ColorValues: array[0..15] of TColor = (
     clBlue, clRed, clGreen, clYellow, clPurple, clTeal, clFuchsia, clLime,
     clAqua, clNavy, clOlive, clMaroon, clGray, clSilver, clWhite, clBlack);
-  StyleNames: array[0..3] of string = ('实线', '虚线', '点线', '点划线');
+  StyleNames: array[0..3] of string = ('Solid', 'Dash', 'Dot', 'Dash-dot');
   StyleValues: array[0..3] of TPenStyle = (psSolid, psDash, psDot, psDashDot);
   PointStyleNames: array[0..7] of string = (
-    '圆点', '方块', '菱形', '三角', '十字', '斜十字', '星形', '竖条');
+    'Circle', 'Square', 'Diamond', 'Triangle', 'Cross', 'Diagonal cross', 'Star', 'Vertical bar');
   PointStyleValues: array[0..7] of TSeriesPointerStyle = (
     psCircle, psRectangle, psDiamond, psTriangle,
     psCross, psDiagCross, psStar, psVertBar);
@@ -147,13 +147,13 @@ const
 constructor TfrmTrendConfig.Create(AOwner: TComponent);
 begin
   inherited CreateNew(AOwner);
-  Caption := '趋势曲线组态 — 添加曲线 / 设置颜色与样式 / 保存配置';
+  Caption := 'Trend curve configuration - add curves / set colors and styles / save configuration';
   Width := 900;
   Height := 670;
   Position := poScreenCenter;
   BorderStyle := bsSizeable;
-  // 界面由 ShowTrendConfigDialog 显式调用 BuildUI 创建：OnCreate 的触发
-  // 时机不可控，可能早于 FViewer 赋值，导致列表读不到数据。
+  // The UI is built by ShowTrendConfigDialog calling BuildUI explicitly: when OnCreate fires
+  // cannot be controlled, it may come before FViewer is assigned, leaving the lists without data.
 end;
 
 procedure TfrmTrendConfig.BuildUI;
@@ -181,9 +181,9 @@ var
   i: Integer;
   b: TButton;
 begin
-  NewLabel(Self, 16, 12, 270, '① 窗体上可用的数值标签（可按 Ctrl/Shift 多选）');
-  NewLabel(Self, 320, 12, 250, '② 已添加的曲线（点选后改右侧属性）');
-  NewLabel(Self, 590, 12, 290, '③ 曲线属性');
+  NewLabel(Self, 16, 12, 270, '① Numeric tags on the form (Ctrl/Shift multi-select)');
+  NewLabel(Self, 320, 12, 250, '② Curves added (select one to edit it on the right)');
+  NewLabel(Self, 590, 12, 290, '③ Curve properties');
 
   lstAvailable := TListBox.Create(Self);
   lstAvailable.Parent := Self;
@@ -196,23 +196,23 @@ begin
   lstCurves.SetBounds(320, 36, 250, 330);
   lstCurves.OnClick := @CurvesClick;
 
-  btnAdd := NewButton(Self, 16, 376, 130, 28, '添加选中 >>', @BtnAddClick);
-  btnAddAll := NewButton(Self, 156, 376, 130, 28, '全部添加 >>', @BtnAddAllClick);
-  btnRemove := NewButton(Self, 320, 376, 120, 28, '<< 删除', @BtnRemoveClick);
-  btnRemoveAll := NewButton(Self, 450, 376, 120, 28, '清空曲线', @BtnRemoveAllClick);
+  btnAdd := NewButton(Self, 16, 376, 130, 28, 'Add selected >>', @BtnAddClick);
+  btnAddAll := NewButton(Self, 156, 376, 130, 28, 'Add all >>', @BtnAddAllClick);
+  btnRemove := NewButton(Self, 320, 376, 120, 28, '<< Remove', @BtnRemoveClick);
+  btnRemoveAll := NewButton(Self, 450, 376, 120, 28, 'Remove all', @BtnRemoveAllClick);
 
   grpProps := TGroupBox.Create(Self);
   grpProps.Parent := Self;
   grpProps.SetBounds(590, 30, 290, 420);
-  grpProps.Caption := '选中曲线的样式';
+  grpProps.Caption := 'Style of the selected curve';
 
-  NewLabel(grpProps, 12, 22, 260, '曲线名称（显示在图例上）');
+  NewLabel(grpProps, 12, 22, 260, 'Curve name (shown in the legend)');
   edCaption := TEdit.Create(Self);
   edCaption.Parent := grpProps;
   edCaption.SetBounds(12, 42, 260, 24);
   edCaption.OnChange := @CaptionChange;
 
-  NewLabel(grpProps, 12, 72, 200, '线条颜色');
+  NewLabel(grpProps, 12, 72, 200, 'Line color');
   cbColor := TComboBox.Create(Self);
   cbColor.Parent := grpProps;
   cbColor.SetBounds(12, 92, 128, 24);
@@ -229,10 +229,10 @@ begin
   pnlLineColor.Caption := '';
 
   btnCustomColor := NewButton(grpProps, 176, 91, 102, 26,
-    '自定义颜色…', @BtnCustomColorClick);
+    'Custom color...', @BtnCustomColorClick);
 
-  NewLabel(grpProps, 12, 124, 120, '线型');
-  NewLabel(grpProps, 152, 124, 120, '线宽 (1-20)');
+  NewLabel(grpProps, 12, 124, 120, 'Line style');
+  NewLabel(grpProps, 152, 124, 120, 'Line width (1-20)');
   cbLineStyle := TComboBox.Create(Self);
   cbLineStyle.Parent := grpProps;
   cbLineStyle.SetBounds(12, 144, 128, 24);
@@ -250,11 +250,11 @@ begin
   chkShowPoints := TCheckBox.Create(Self);
   chkShowPoints.Parent := grpProps;
   chkShowPoints.SetBounds(12, 176, 260, 22);
-  chkShowPoints.Caption := '显示数据点（点标记）';
+  chkShowPoints.Caption := 'Show data points (markers)';
   chkShowPoints.OnClick := @ShowPointsChange;
 
-  NewLabel(grpProps, 12, 202, 120, '点形状');
-  NewLabel(grpProps, 152, 202, 120, '点大小 (1-50)');
+  NewLabel(grpProps, 12, 202, 120, 'Point shape');
+  NewLabel(grpProps, 152, 202, 120, 'Point size (1-50)');
   cbPointStyle := TComboBox.Create(Self);
   cbPointStyle.Parent := grpProps;
   cbPointStyle.SetBounds(12, 222, 128, 24);
@@ -269,11 +269,11 @@ begin
   edPointSize.Text := '4';
   edPointSize.OnChange := @PointSizeChange;
 
-  NewLabel(grpProps, 12, 250, 200, '点颜色');
+  NewLabel(grpProps, 12, 250, 200, 'Point color');
   btnPointColor := NewButton(grpProps, 12, 270, 100, 26,
-    '自定义…', @BtnPointColorClick);
+    'Custom...', @BtnPointColorClick);
   btnPointFollow := NewButton(grpProps, 118, 270, 90, 26,
-    '跟随曲线', @BtnPointFollowClick);
+    'Follow curve', @BtnPointFollowClick);
   pnlPointColor := TPanel.Create(Self);
   pnlPointColor.Parent := grpProps;
   pnlPointColor.SetBounds(214, 270, 24, 26);
@@ -284,55 +284,55 @@ begin
   chkUseRightAxis := TCheckBox.Create(Self);
   chkUseRightAxis.Parent := grpProps;
   chkUseRightAxis.SetBounds(12, 302, 130, 22);
-  chkUseRightAxis.Caption := '使用右轴';
+  chkUseRightAxis.Caption := 'Use right axis';
   chkUseRightAxis.OnClick := @UseRightAxisChange;
 
   chkVisible := TCheckBox.Create(Self);
   chkVisible.Parent := grpProps;
   chkVisible.SetBounds(152, 302, 120, 22);
-  chkVisible.Caption := '显示该曲线';
+  chkVisible.Caption := 'Show this curve';
   chkVisible.OnClick := @VisibleChange;
 
   btnApplyAll := NewButton(grpProps, 12, 332, 266, 28,
-    '把此曲线的样式应用到全部曲线', @BtnApplyAllClick);
+    'Apply this style to all curves', @BtnApplyAllClick);
 
   lblHint := TLabel.Create(Self);
   lblHint.Parent := grpProps;
   lblHint.SetBounds(12, 366, 266, 46);
   lblHint.AutoSize := False;
   lblHint.WordWrap := True;
-  lblHint.Caption := '提示：改动立即生效；「应用到全部曲线」可一次设置所有曲线；保存配置后下次启动无需再写代码。';
+  lblHint.Caption := 'Tip: changes apply at once; "Apply this style to all curves" sets every curve in one go; once the configuration is saved no code is needed at the next start.';
 
   grpAxis := TGroupBox.Create(Self);
   grpAxis.Parent := Self;
   grpAxis.SetBounds(16, 412, 554, 168);
-  grpAxis.Caption := '④ Y 轴数值范围与刻度分辨率（对所有曲线生效）';
+  grpAxis.Caption := '④ Y-axis value range and tick resolution (applies to all curves)';
 
   chkAutoAxis := TCheckBox.Create(Self);
   chkAutoAxis.Parent := grpAxis;
   chkAutoAxis.SetBounds(12, 22, 300, 22);
-  chkAutoAxis.Caption := '自动缩放 Y 轴（跟随数据，默认）';
+  chkAutoAxis.Caption := 'Auto-scale Y axis (follow the data, default)';
   chkAutoAxis.OnClick := @AutoAxisChange;
 
-  NewLabel(grpAxis, 12, 48, 120, '最小值');
+  NewLabel(grpAxis, 12, 48, 120, 'Minimum');
   edAxisMin := TEdit.Create(Self);
   edAxisMin.Parent := grpAxis;
   edAxisMin.SetBounds(12, 66, 120, 24);
   edAxisMin.OnChange := @AxisMinChange;
 
-  NewLabel(grpAxis, 152, 48, 120, '最大值');
+  NewLabel(grpAxis, 152, 48, 120, 'Maximum');
   edAxisMax := TEdit.Create(Self);
   edAxisMax.Parent := grpAxis;
   edAxisMax.SetBounds(152, 66, 120, 24);
   edAxisMax.OnChange := @AxisMaxChange;
 
-  NewLabel(grpAxis, 12, 98, 120, '刻度间隔（0=自动）');
+  NewLabel(grpAxis, 12, 98, 120, 'Tick step (0=auto)');
   edAxisStep := TEdit.Create(Self);
   edAxisStep.Parent := grpAxis;
   edAxisStep.SetBounds(12, 116, 120, 24);
   edAxisStep.OnChange := @AxisStepChange;
 
-  NewLabel(grpAxis, 152, 98, 120, '小数位数（-1=自动）');
+  NewLabel(grpAxis, 152, 98, 120, 'Decimals (-1=auto)');
   edAxisDecimals := TEdit.Create(Self);
   edAxisDecimals.Parent := grpAxis;
   edAxisDecimals.SetBounds(152, 116, 120, 24);
@@ -343,33 +343,33 @@ begin
   lblAxisNote.SetBounds(290, 46, 250, 110);
   lblAxisNote.AutoSize := False;
   lblAxisNote.WordWrap := True;
-  lblAxisNote.Caption := '范围：不勾选则自动缩放；最大值须大于最小值。' + sLineBreak +
-    '刻度间隔：每格代表的数值，如 10、0.5、0.1；0=自动。' + sLineBreak +
-    '小数位：刻度标签保留位数，如 2→12.34；-1=自动。' + sLineBreak +
-    '左右 Y 轴同时生效，随 INI 保存。';
+  lblAxisNote.Caption := 'Range: unchecked = auto-scale; maximum must be greater than minimum.' + sLineBreak +
+    'Tick step: value of each division, e.g. 10, 0.5, 0.1; 0=auto.' + sLineBreak +
+    'Decimals: digits kept in the tick labels, e.g. 2 -> 12.34; -1=auto.' + sLineBreak +
+    'Applies to both left and right Y axes; saved with the INI.';
 
   grpHistory := TGroupBox.Create(Self);
   grpHistory.Parent := Self;
   grpHistory.SetBounds(590, 456, 290, 104);
-  grpHistory.Caption := '⑤ 历史查询（归档时间范围）';
+  grpHistory.Caption := '⑤ History query (archive time range)';
 
-  NewLabel(grpHistory, 12, 12, 120, '开始时间');
-  NewLabel(grpHistory, 152, 12, 120, '结束时间');
+  NewLabel(grpHistory, 12, 12, 120, 'Start time');
+  NewLabel(grpHistory, 152, 12, 120, 'End time');
   edHistStart := TEdit.Create(Self);
   edHistStart.Parent := grpHistory;
   edHistStart.SetBounds(12, 30, 128, 22);
   edHistEnd := TEdit.Create(Self);
   edHistEnd.Parent := grpHistory;
   edHistEnd.SetBounds(152, 30, 126, 22);
-  b := NewButton(grpHistory, 12, 56, 86, 22, '最近5分钟', @BtnHistoryRecentClick); b.Tag := 5;
-  b := NewButton(grpHistory, 102, 56, 86, 22, '最近1小时', @BtnHistoryRecentClick); b.Tag := 60;
-  NewButton(grpHistory, 192, 56, 86, 22, '查询 >>', @BtnHistoryQueryClick);
+  b := NewButton(grpHistory, 12, 56, 86, 22, 'Last 5 min', @BtnHistoryRecentClick); b.Tag := 5;
+  b := NewButton(grpHistory, 102, 56, 86, 22, 'Last 1 hour', @BtnHistoryRecentClick); b.Tag := 60;
+  NewButton(grpHistory, 192, 56, 86, 22, 'Query >>', @BtnHistoryQueryClick);
 
-  btnSave := NewButton(Self, 16, 570, 130, 30, '保存配置', @BtnSaveClick);
-  btnSaveAs := NewButton(Self, 156, 570, 120, 30, '另存为…', @BtnSaveAsClick);
-  btnLoad := NewButton(Self, 286, 570, 130, 30, '加载配置', @BtnLoadClick);
-  btnOpen := NewButton(Self, 426, 570, 110, 30, '打开…', @BtnOpenClick);
-  btnClose := NewButton(Self, 760, 570, 120, 30, '关闭', @BtnCloseClick);
+  btnSave := NewButton(Self, 16, 570, 130, 30, 'Save config', @BtnSaveClick);
+  btnSaveAs := NewButton(Self, 156, 570, 120, 30, 'Save as...', @BtnSaveAsClick);
+  btnLoad := NewButton(Self, 286, 570, 130, 30, 'Load config', @BtnLoadClick);
+  btnOpen := NewButton(Self, 426, 570, 110, 30, 'Open...', @BtnOpenClick);
+  btnClose := NewButton(Self, 760, 570, 120, 30, 'Close', @BtnCloseClick);
 
   lblInfo := TLabel.Create(Self);
   lblInfo.Parent := Self;
@@ -389,7 +389,7 @@ begin
   ShowAxisProps;
   edHistStart.Text := FormatDateTime('yyyy-mm-dd hh:nn:ss', Now - 1 / 24);
   edHistEnd.Text := FormatDateTime('yyyy-mm-dd hh:nn:ss', Now);
-  SetInfo('默认配置文件：' + DefaultConfigFile + '；历史查询需先在归档组件里启用 Active。');
+  SetInfo('Default configuration file: ' + DefaultConfigFile + '; history queries need Active enabled on the archive component first.');
 end;
 
 function TfrmTrendConfig.DefaultConfigFile: string;
@@ -443,13 +443,13 @@ var
 begin
   Result := False;
   if (FViewer = nil) or (AName = '') then Exit;
-  // 不重复添加同一个标签。
+  // Do not add the same tag twice.
   for i := 0 to FViewer.Curves.Count - 1 do
     if SameText(FViewer.Curves.Items[i].TagName, AName) then Exit;
   aTag := FindTagByName(AName);
   if aTag = nil then Exit;
   c := FViewer.AddTag(aTag, AName);
-  // 对话框里添加的曲线默认就把点画出来，省得每条再手工勾选。
+  // Curves added from the dialog show their points by default, so they need not be ticked one by one.
   c.ShowPoints := True;
   c.PointSize := 4;
   Result := True;
@@ -547,7 +547,7 @@ begin
   RefreshCurves;
   ShowCurveProps;
   if FViewer <> nil then FViewer.Invalidate;
-  SetInfo(Format('已添加 %d 条曲线。', [added]));
+  SetInfo(Format('%d curve(s) added.', [added]));
 end;
 
 procedure TfrmTrendConfig.BtnAddAllClick(Sender: TObject);
@@ -560,7 +560,7 @@ begin
   RefreshCurves;
   ShowCurveProps;
   if FViewer <> nil then FViewer.Invalidate;
-  SetInfo(Format('已添加 %d 条曲线（重复标签自动跳过）。', [added]));
+  SetInfo(Format('%d curve(s) added (duplicate tags skipped).', [added]));
 end;
 
 procedure TfrmTrendConfig.BtnRemoveClick(Sender: TObject);
@@ -572,17 +572,17 @@ begin
   FViewer.RemoveTag(idx);
   RefreshCurves;
   ShowCurveProps;
-  SetInfo('已删除选中的曲线。');
+  SetInfo('Selected curves removed.');
 end;
 
 procedure TfrmTrendConfig.BtnRemoveAllClick(Sender: TObject);
 begin
   if FViewer = nil then Exit;
   if FViewer.Curves.Count = 0 then Exit;
-  if MessageDlg('确定清空所有曲线？', mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+  if MessageDlg('Remove all curves?', mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
   FViewer.RemoveAllTags;
   RefreshCurves;
-  SetInfo('已清空所有曲线。');
+  SetInfo('All curves removed.');
 end;
 
 procedure TfrmTrendConfig.AvailableClick(Sender: TObject);
@@ -601,13 +601,13 @@ begin
     end;
   if idx < 0 then
   begin
-    SetInfo('标签 ' + tagName + ' 还没有曲线，点「添加选中 >>」加入。');
+    SetInfo('Tag ' + tagName + ' has no curve yet; click "Add selected >>" to add it.');
     Exit;
   end;
   if lstCurves.ItemIndex <> idx then
     lstCurves.ItemIndex := idx;
   ShowCurveProps;
-  SetInfo('已联动选中：' + FViewer.Curves.Items[idx].DisplayName);
+  SetInfo('Linked selection: ' + FViewer.Curves.Items[idx].DisplayName);
 end;
 
 procedure TfrmTrendConfig.CurvesClick(Sender: TObject);
@@ -659,7 +659,7 @@ begin
       c.Color := dlg.Color;
       ShowCurveProps;
       if FViewer <> nil then FViewer.Invalidate;
-      SetInfo('已设置自定义颜色，可用「应用到全部曲线」批量套用。');
+      SetInfo('Custom color set; use "Apply this style to all curves" to copy it to every curve.');
     end;
   finally
     dlg.Free;
@@ -805,9 +805,9 @@ begin
   edAxisMax.Enabled := not chkAutoAxis.Checked;
   FViewer.Invalidate;
   if chkAutoAxis.Checked then
-    SetInfo('Y 轴已恢复自动缩放，会跟随数据的实际范围。')
+    SetInfo('Y axis back to auto-scale, following the actual range of the data.')
   else
-    SetInfo('Y 轴固定为 ' + edAxisMin.Text + ' ~ ' + edAxisMax.Text + '（最大必须大于最小）。');
+    SetInfo('Y axis fixed to ' + edAxisMin.Text + ' ~ ' + edAxisMax.Text + ' (maximum must be greater than minimum).');
 end;
 
 procedure TfrmTrendConfig.AxisMinChange(Sender: TObject);
@@ -816,7 +816,7 @@ begin
   FViewer.AxisMin := StrToFloatDef(edAxisMin.Text, FViewer.AxisMin);
   FViewer.Invalidate;
   if FViewer.AxisMax <= FViewer.AxisMin then
-    SetInfo('最大值必须大于最小值：当前已退回自动缩放 Y 轴。');
+    SetInfo('Maximum must be greater than minimum: Y axis reverted to auto-scale.');
 end;
 
 procedure TfrmTrendConfig.AxisMaxChange(Sender: TObject);
@@ -825,7 +825,7 @@ begin
   FViewer.AxisMax := StrToFloatDef(edAxisMax.Text, FViewer.AxisMax);
   FViewer.Invalidate;
   if FViewer.AxisMax <= FViewer.AxisMin then
-    SetInfo('最大值必须大于最小值：当前已退回自动缩放 Y 轴。');
+    SetInfo('Maximum must be greater than minimum: Y axis reverted to auto-scale.');
 end;
 
 procedure TfrmTrendConfig.AxisStepChange(Sender: TObject);
@@ -834,9 +834,9 @@ begin
   FViewer.AxisStep := StrToFloatDef(edAxisStep.Text, FViewer.AxisStep);
   FViewer.Invalidate;
   if FViewer.AxisStep > 0 then
-    SetInfo('Y 轴刻度间隔 = ' + FormatFloat('0.####', FViewer.AxisStep) + '（0=自动）。')
+    SetInfo('Y-axis tick step = ' + FormatFloat('0.####', FViewer.AxisStep) + ' (0=auto).')
   else
-    SetInfo('Y 轴刻度间隔已恢复自动。');
+    SetInfo('Y-axis tick step back to auto.');
 end;
 
 procedure TfrmTrendConfig.AxisDecimalsChange(Sender: TObject);
@@ -845,9 +845,9 @@ begin
   FViewer.AxisDecimals := StrToIntDef(edAxisDecimals.Text, FViewer.AxisDecimals);
   FViewer.Invalidate;
   if FViewer.AxisDecimals >= 0 then
-    SetInfo('Y 轴刻度标签保留 ' + IntToStr(FViewer.AxisDecimals) + ' 位小数（-1=自动）。')
+    SetInfo('Y-axis tick labels keep ' + IntToStr(FViewer.AxisDecimals) + ' decimal(s) (-1=auto).')
   else
-    SetInfo('Y 轴刻度小数位已恢复自动。');
+    SetInfo('Y-axis tick decimals back to auto.');
 end;
 
 procedure TfrmTrendConfig.BtnHistoryRecentClick(Sender: TObject);
@@ -868,11 +868,11 @@ begin
   t1 := StrToDateTimeDef(edHistEnd.Text, Now);
   if t1 <= t0 then
   begin
-    SetInfo('历史查询失败：结束时间必须大于开始时间。');
+    SetInfo('History query failed: end time must be after start time.');
     Exit;
   end;
   FViewer.ZoomTo(t0, t1);
-  SetInfo(Format('已查询历史：%s ~ %s（X 轴自动缩放到实际记录时间段）',
+  SetInfo(Format('History queried: %s ~ %s (X axis auto-scaled to the recorded time span)',
     [FormatDateTime('mm-dd hh:nn:ss', t0), FormatDateTime('mm-dd hh:nn:ss', t1)]));
 end;
 
@@ -885,14 +885,14 @@ begin
   src := SelectedCurve;
   if src = nil then
   begin
-    SetInfo('请先选中一条曲线作为样式模板。');
+    SetInfo('Select a curve to use as the style template first.');
     Exit;
   end;
   for i := 0 to FViewer.Curves.Count - 1 do
   begin
     dst := FViewer.Curves.Items[i];
     if dst = src then Continue;
-    // 只套样式，不改名称、标签、显示状态和坐标轴绑定。
+    // Copy only the style: name, tag, visibility and axis binding stay unchanged.
     dst.Color := src.Color;
     dst.LineStyle := src.LineStyle;
     dst.LineWidth := src.LineWidth;
@@ -902,7 +902,7 @@ begin
     dst.PointColor := src.PointColor;
   end;
   FViewer.Invalidate;
-  SetInfo(Format('已把「%s」的样式应用到全部 %d 条曲线。',
+  SetInfo(Format('Style of "%s" applied to all %d curves.',
     [src.DisplayName, FViewer.Curves.Count]));
 end;
 
@@ -911,9 +911,9 @@ begin
   if FViewer = nil then Exit;
   try
     FViewer.SaveConfig(DefaultConfigFile);
-    SetInfo('已保存曲线配置到：' + DefaultConfigFile);
+    SetInfo('Curve configuration saved to: ' + DefaultConfigFile);
   except
-    on E: Exception do SetInfo('保存失败：' + E.Message + '（可试试「另存为…」到别的目录）');
+    on E: Exception do SetInfo('Save failed: ' + E.Message + ' (try "Save as..." to another folder)');
   end;
 end;
 
@@ -924,16 +924,16 @@ begin
   if FViewer = nil then Exit;
   dlg := TSaveDialog.Create(Self);
   try
-    dlg.Filter := '趋势配置 (*.ini)|*.ini|所有文件 (*.*)|*.*';
+    dlg.Filter := 'Trend configuration (*.ini)|*.ini|All files (*.*)|*.*';
     dlg.DefaultExt := 'ini';
     dlg.FileName := DefaultConfigFile;
     if dlg.Execute then
     begin
       try
         FViewer.SaveConfig(dlg.FileName);
-        SetInfo('已另存为：' + dlg.FileName);
+        SetInfo('Saved as: ' + dlg.FileName);
       except
-        on E: Exception do SetInfo('另存失败：' + E.Message);
+        on E: Exception do SetInfo('Save as failed: ' + E.Message);
       end;
     end;
   finally
@@ -951,9 +951,9 @@ begin
     ShowCurveProps;
     ShowAxisProps;
     FViewer.RefreshData;
-    SetInfo('已从 ' + DefaultConfigFile + ' 加载曲线配置。');
+    SetInfo('Curve configuration loaded from ' + DefaultConfigFile + '.');
   except
-    on E: Exception do SetInfo('加载失败：' + E.Message);
+    on E: Exception do SetInfo('Load failed: ' + E.Message);
   end;
 end;
 
@@ -964,7 +964,7 @@ begin
   if FViewer = nil then Exit;
   dlg := TOpenDialog.Create(Self);
   try
-    dlg.Filter := '趋势配置 (*.ini)|*.ini|所有文件 (*.*)|*.*';
+    dlg.Filter := 'Trend configuration (*.ini)|*.ini|All files (*.*)|*.*';
     dlg.FileName := DefaultConfigFile;
     if dlg.Execute then
     begin
@@ -975,9 +975,9 @@ begin
         ShowCurveProps;
         ShowAxisProps;
         FViewer.RefreshData;
-        SetInfo('已从 ' + dlg.FileName + ' 加载曲线配置。');
+        SetInfo('Curve configuration loaded from ' + dlg.FileName + '.');
       except
-        on E: Exception do SetInfo('加载失败：' + E.Message);
+        on E: Exception do SetInfo('Load failed: ' + E.Message);
       end;
     end;
   finally

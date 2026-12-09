@@ -31,7 +31,7 @@ sampled point** — there are no longer any "time window + mark count + equidist
 sampling" parameters.
 
 The control ships with a built-in toolbar. On the left are **5 icon-only 24×24
-buttons** (no text; hover for a hint): green play = live mode, clock = history
+buttons** (no text; hover for an English hint): green play = live mode, clock = history
 query mode, gear = curve configuration, green down arrow = export CSV, red PDF
 icon = save the current chart as PDF. Saving and reloading configuration is handled
 uniformly in the **Configuration** dialog (Save config / Save as... / Load config /
@@ -46,9 +46,9 @@ bottom status bar shows the curve count, sampling interval, refresh interval and
 `current points / MaxPoints`.
 
 On the **right-hand side of the same toolbar row**, the history query area is laid
-out flat: `Start time` / `End time` are date-time pickers with drop-down calendars
+out flat: `Start` / `End` are date-time pickers with drop-down calendars
 (click the arrow on the right to choose year/month/day; time is accurate to the
-second, no manual typing required), plus `Last 5 minutes` / `Last 1 hour` shortcut
+second, no manual typing required), plus `Last 5 min` / `Last 1 hour` shortcut
 buttons and `Query >>`. You can query without opening the configuration dialog;
 the date-time pickers come from Lazarus's bundled DateTimeCtrls package (already
 declared as a dependency in `pascalscada_hmi.lpk`); the input boxes in the
@@ -169,7 +169,7 @@ Object Inspector, the Configuration dialog and the INI:
 - `AxisDecimals` affects only tick label text, not the precision of sampled or
   archived values.
 - In the Configuration dialog, section "④ Y-axis value range and tick
-  resolution" provides a "Tick interval" and a "Decimal places" input box;
+  resolution" provides a "Tick step" and a "Decimals" input box;
   changes take effect immediately and are written to the INI as `General/
   AxisStep` and `General/AxisDecimals`, restored automatically on load.
 
@@ -217,11 +217,10 @@ many curves:
   system color dialog (any color)**, line style/width, show data points, point
   shape/size, point color (custom or "follow curve"), use right axis, show this
   curve;
-- "Apply this curve's style to all curves" applies the style to every curve at
+- "Apply this style to all curves" applies the style to every curve at
   once;
-- At the bottom, "④ Y-axis value range and tick resolution": an "Auto scale Y
-  axis" checkbox plus minimum/maximum inputs, and tick interval / decimal
-  places; unchecking auto scaling fixes the range, and changes take effect
+- At the bottom, "④ Y-axis value range and tick resolution": an "Auto-scale Y
+  axis" checkbox plus minimum/maximum inputs, and tick step / decimals; unchecking auto scaling fixes the range, and changes take effect
   immediately;
 - At the bottom, "Save config / Save as... / Load config / Open..." operate on
   the INI, with changes taking effect immediately.
@@ -316,7 +315,7 @@ failure reason to `LastError`.
    the `TagName` values in `Curves` correspond one-to-one with the archive items.
 4. At runtime the archive continuously writes `(tagname, ts, value)` to SQLite.
    In the **history query area on the right of the toolbar**, click "Last 5
-   minutes" / "Last 1 hour", or use the date-time pickers to choose a start and
+   min" / "Last 1 hour", or use the date-time pickers to choose a start and
    end time → click "Query >>"; the control automatically switches to history
    mode and reads the archive. "⑤ History query" at the bottom right of the
    Configuration dialog offers the same operation. You can also call
@@ -411,7 +410,7 @@ Time points from all curves are merged into one column (points within 1.5 ms are
 treated as the same instant); curve titles containing commas or quotes are
 automatically double-quoted; numbers always use a decimal point so that locale
 settings cannot split `12.5` into two columns; the file has a UTF-8 BOM so Excel
-opens Chinese titles correctly. When done, the status bar and result hint show
+opens non-ASCII curve titles correctly. When done, the status bar and result hint show
 the row count and full path; if there is no data, only a hint is shown and no
 empty file is created.
 
@@ -434,7 +433,7 @@ The implementation renders the chart to a bitmap via `TChart.SaveToImage`, then
 embeds it losslessly into a single-page PDF with zlib (PDF `/FlateDecode`), with
 the page sized to fit the image at 96 dpi and a one-line ASCII caption at the top
 (mode, time, curve count). **No PDF component package or external tool is
-needed**; Chinese legends and tick text come directly from the rendered bitmap,
+needed**; legends and tick text (in any script) come directly from the rendered bitmap,
 so there is no missing-font problem, and the file is usually only a few KB.
 
 Calling it from code with a filename likewise skips the dialog and only updates
