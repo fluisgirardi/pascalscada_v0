@@ -1520,7 +1520,9 @@ var
   req:TPendingRequest;
   now:QWord;
   reason:String;
+  devState:LongInt;
 begin
+  devState:=-1;
   r.Init(Frame);
   FFollowLock.Enter;
   try
@@ -1544,7 +1546,7 @@ begin
           FWelcome.SetEvent;
         end;
         rmsgDeviceState:
-          TProtocolDriverAccess(FDriver).SetMasterDeviceConnected(r.U8<>0);
+          devState:=r.U8;  //applied out of the lock: the port tells it to the application
         rmsgHandover: begin
           if r.U8=0 then
             //another follower takes over: wait for it instead of racing it
@@ -1632,6 +1634,8 @@ begin
   finally
     FFollowLock.Leave;
   end;
+  if devState>=0 then
+    TProtocolDriverAccess(FDriver).SetMasterDeviceConnected(devState<>0);
 end;
 
 function TRedundancyAgent.SendSubscribe(Sub:TFollowerSub):Boolean;

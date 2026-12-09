@@ -2343,7 +2343,16 @@ end;
 
 procedure TProtocolDriver.SetMasterDeviceConnected(AValue:Boolean);
 begin
-  InterLockedExchange(FMasterDeviceConnected, Ord(AValue));
+  if InterLockedExchange(FMasterDeviceConnected, Ord(AValue))=Ord(AValue) then exit;
+  if csDestroying in ComponentState then exit;
+  //a port standing by shows it (ReallyActive and its events)
+  FPortUseCS.Enter;
+  try
+    if PCommPort<>nil then
+      PCommPort.MasterDeviceStateChanged;
+  finally
+    FPortUseCS.Leave;
+  end;
 end;
 
 function TProtocolDriver.DeviceConnected:Boolean;

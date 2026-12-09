@@ -64,6 +64,11 @@ type
   private
     FGroup:String;
     FObjs:TList;
+    FEvents:String;    //'O'pened, 'D'isconnected, 'C'losed, as the port told them
+    procedure PortOpened(Sender:TObject);
+    procedure PortDisconnected(Sender:TObject);
+    procedure PortClosed(Sender:TObject);
+    function  WaitEvents(const aExpected:String; aMs:LongInt = 3000):String;
     function  Own(O:TObject):TObject;
     procedure Release(O:TObject);
     function  NewDriver(aMode:TRedundancyMode; aClass:TComponentClass = nil):TRedDriver;
@@ -76,6 +81,7 @@ type
   published
     procedure TheMasterPortOpensTheFollowerPortNever;
     procedure AStandbyPortShowsTheConnectionOfTheMaster;
+    procedure AStandbyPortTellsTheMasterConnectionByItsEvents;
     procedure WhenTheFollowerTakesOverItsPortOpens;
     procedure AMasterThatHandsTheRoleOverClosesItsPort;
     procedure APortSharedWithAStandaloneDriverStaysOpen;
@@ -148,6 +154,36 @@ begin
     TObject(FObjs[i]).Free;
   FObjs.Free;
   CheckSynchronize;
+end;
+
+procedure TTestRedundancyPort.PortOpened(Sender:TObject);
+begin
+  FEvents:=FEvents+'O';
+end;
+
+procedure TTestRedundancyPort.PortDisconnected(Sender:TObject);
+begin
+  FEvents:=FEvents+'D';
+end;
+
+procedure TTestRedundancyPort.PortClosed(Sender:TObject);
+begin
+  FEvents:=FEvents+'C';
+end;
+
+function TTestRedundancyPort.WaitEvents(const aExpected:String; aMs:LongInt):String;
+var
+  t0:QWord;
+begin
+  //the events come on the main thread; a few more ms show whether anything else follows
+  t0:=GetTickCount64;
+  repeat
+    CheckSynchronize(5);
+  until (Length(FEvents)>=Length(aExpected)) or (GetTickCount64-t0>=QWord(aMs));
+  t0:=GetTickCount64;
+  while GetTickCount64-t0<100 do
+    CheckSynchronize(5);
+  Result:=FEvents;
 end;
 
 function TTestRedundancyPort.Own(O:TObject):TObject;
@@ -260,6 +296,47 @@ begin
   Release(d1);
   AssertTrue('looking for the master', WaitRole(d2, rrElecting));
   AssertTrue('nothing reaches the device', WaitTrue(@PortNotReallyActive));
+end;
+
+procedure TTestRedundancyPort.AStandbyPortTellsTheMasterConnectionByItsEvents;
+var
+  d1, d2:TRedDriver;
+  p1, p2:TCountingPort;
+begin
+  p1:=NewPort;
+  d1:=NewDriver(rmAuto);
+  d1.CommunicationPort:=p1;
+  p1.Active:=true;
+  AssertTrue('master', WaitRole(d1, rrMaster));
+
+  p2:=NewPort;
+  p2.OnCommPortOpened:=@PortOpened;
+  p2.OnCommPortDisconnected:=@PortDisconnected;
+  p2.OnCommPortClosed:=@PortClosed;
+  d2:=NewDriver(rmAuto);
+  d2.CommunicationPort:=p2;
+  p2.Active:=true;
+  AssertTrue('follower', WaitRole(d2, rrFollower));
+  AssertEquals('the master reaches the device', 'O', WaitEvents('O'));
+
+  p1.Active:=false;
+  AssertEquals('it lost it', 'OD', WaitEvents('OD'));
+  p1.Active:=true;
+  AssertEquals('it reaches it again', 'ODO', WaitEvents('ODO'));
+
+  p2.Active:=false;
+  AssertEquals('closed here', 'ODOC', WaitEvents('ODOC'));
+  p1.Active:=false;
+  p1.Active:=true;
+  AssertEquals('a closed port tells nothing', 'ODOC', WaitEvents('ODOCx', 500));
+  p2.Active:=true;
+  AssertEquals('open here, the master connected', 'ODOCO', WaitEvents('ODOCO'));
+
+  Release(d1);
+  AssertTrue('takes over', WaitRole(d2, rrMaster));
+  AssertEquals('the master went away, then this port opened the device itself', 'ODOCODO',
+               WaitEvents('ODOCODO'));
+  AssertEquals('really', 1, p2.Starts);
 end;
 
 procedure TTestRedundancyPort.WhenTheFollowerTakesOverItsPortOpens;

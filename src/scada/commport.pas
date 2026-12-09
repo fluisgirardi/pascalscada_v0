@@ -434,6 +434,11 @@ type
     FDrivers:array of TComponent;           //the protocol drivers linked, whichever list holds them
     function  DriversNeedTheDevice:Boolean;
     function  MasterReachesTheDevice:Boolean;
+  private
+    //what the events told of the master's connection while standing by (0/1)
+    FMirrorShown:LongInt;
+    procedure ShowMirror(Closing:Boolean);
+    procedure MirrorDisconnected;
     procedure DoSetActive(v:Boolean);
   protected
     {$IFDEF PORTUGUES}
@@ -1128,6 +1133,24 @@ type
 
     {$IFDEF PORTUGUES}
     {:
+    Redundancia: o estado da conexao do mestre mudou (chamado pelos drivers).
+    Numa porta em espera os eventos seguem ReallyActive: OnCommPortOpened quando
+    o mestre alcanca o equipamento, OnCommPortDisconnected quando o perde (ou
+    some), OnCommPortClosed quando Active vira falso.
+    }
+    {$ELSE}
+    {:
+    Redundancy: the state of the master's connection changed (called by the
+    drivers). On a port that stands by the events follow ReallyActive:
+    OnCommPortOpened when the master reaches the device,
+    OnCommPortDisconnected when it loses it (or goes away), OnCommPortClosed
+    when Active turns false.
+    }
+    {$ENDIF}
+    procedure MasterDeviceStateChanged;
+
+    {$IFDEF PORTUGUES}
+    {:
     Verdadeiro enquanto todos os drivers desta porta seguem outro processo
     (redundancia): a porta fica fechada mesmo com Active verdadeiro e
     ReallyActive retorna falso.
@@ -1734,6 +1757,46 @@ begin
   end;
 end;
 
+procedure TCommPortDriver.MasterDeviceStateChanged;
+begin
+  if [csDestroying, csDesigning]*ComponentState<>[] then exit;
+  ShowMirror(false);
+end;
+
+procedure TCommPortDriver.ShowMirror(Closing:Boolean);
+var
+  shown:Boolean;
+begin
+  if not FStandby then exit;
+  shown:=PActive and MasterReachesTheDevice;
+  //only a change is told, whoever sees it first
+  if InterLockedExchange(FMirrorShown, Ord(shown))=Ord(shown) then exit;
+  if shown then begin
+    LogConnection(llInfo, 'standby: the master reaches the device');
+    CommPortOpened;
+  end else if Closing then
+    CommPortClose
+  else begin
+    LogConnection(llWarning, 'standby: the master does not reach the device');
+    MirrorDisconnected;
+  end;
+end;
+
+procedure TCommPortDriver.MirrorDisconnected;
+var
+  c:LongInt;
+begin
+  //as CommPortDisconected, without its log: there is no OS error of this process to tell
+  if [csDestroying]*ComponentState<>[] then exit;
+  if MainThreadID=GetCurrentThreadId then
+    DoPortDisconnected(Self)
+  else
+    PEventUpdater.DoCommPortEvent(@DoPortDisconnected, true);
+  for c:=0 to High(EventInterfaces) do
+    if ntePortDisconnected in EventInterfaces[c].NotifyThisEvents then
+      PEventUpdater.DoCommPortEvent(EventInterfaces[c].GetPortDisconnectedEvent, false);
+end;
+
 function TCommPortDriver.LocalReallyActive:Boolean;
 begin
   if [csDesigning]*ComponentState<>[] then begin
@@ -1796,6 +1859,8 @@ begin
     //the drivers follow another process: what is asked is kept, the device stays closed
     //(it was closed when the standby began) until one of them may use it
     PActive:=v;
+    //the events still follow ReallyActive, which shows the master's connection
+    ShowMirror(not v);
   end else begin
     if v then begin
        InternalPortStart(x);
@@ -1839,12 +1904,17 @@ begin
       if standby then begin
         LogConnection(llInfo, 'standby: the drivers of this port follow another process');
         InternalPortStop(x);
+        //closed (that was told): from now on the events show the master's connection
+        InterLockedExchange(FMirrorShown, 0);
+        ShowMirror(false);
       end else begin
         LogConnection(llInfo, 'standby ends: a driver of this port may use the device');
+        InterLockedExchange(FMirrorShown, 0);
         InternalPortStart(x);
         PActive:=x;
       end;
-    end;
+    end else
+      InterLockedExchange(FMirrorShown, 0);
   finally
     FStandbyCS.Leave;
   end;
