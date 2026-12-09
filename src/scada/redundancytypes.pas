@@ -127,6 +127,7 @@ type
     FSharedSecret:String;
     FTransport:TRedundancyTransport;
     FOnChange:TNotifyEvent;
+    FOnTransportGone:TNotifyEvent;
     procedure SetGroup(AValue:String);
     procedure SetMode(AValue:TRedundancyMode);
     procedure SetTransport(AValue:TRedundancyTransport);
@@ -136,7 +137,10 @@ type
     function  GetOwner:TPersistent; override;
   public
     constructor Create(AOwner:TComponent);
+    destructor Destroy; override;
     procedure Assign(Source:TPersistent); override;
+    //: @exclude: the transport is being destroyed (called by it, on its thread).
+    procedure TransportGone;
     {$IFDEF PORTUGUES}
     //: O modo em uso: Mode, trocado pela variavel de ambiente PASCALSCADA_REDUNDANCY se houver.
     {$ELSE}
@@ -160,8 +164,9 @@ type
     {$ELSE}
     //: Transport used to elect and talk to the master (nil: the default one).
     {$ENDIF}
-    property Transport:TRedundancyTransport read FTransport write SetTransport;
     property OnChange:TNotifyEvent read FOnChange write FOnChange;
+    //: @exclude: the driver stops its agent here, synchronously.
+    property OnTransportGone:TNotifyEvent read FOnTransportGone write FOnTransportGone;
   published
     property Mode:TRedundancyMode read FMode write SetMode default rmDisabled;
     property Group:String read FGroup write SetGroup;
@@ -197,6 +202,20 @@ type
     }
     {$ENDIF}
     property SharedSecret:String read FSharedSecret write SetSharedSecret;
+    {$IFDEF PORTUGUES}
+    {:
+    Como o grupo se elege e se liga. Vazio: o transporte local (processos desta
+    maquina). Um TRedundancyManager: redundancia entre maquinas, por
+    prioridade de host.
+    }
+    {$ELSE}
+    {:
+    How the group elects and connects. Empty: the local transport (processes
+    of this machine). A TRedundancyManager: redundancy between machines, by
+    host priority.
+    }
+    {$ENDIF}
+    property Transport:TRedundancyTransport read FTransport write SetTransport;
   end;
 
   //////////////////////////////////////////////////////////////////////////////
@@ -244,6 +263,18 @@ type
   TRedundancyListener = class
   public
     procedure Close; virtual; abstract;
+    {$IFDEF PORTUGUES}
+    {:
+    Verdadeiro quando o transporte tirou o papel de mestre deste listener (a
+    eleicao em rede deu o grupo a outro host): o agente deixa o papel.
+    }
+    {$ELSE}
+    {:
+    True when the transport took the master role away from this listener (the
+    network election gave the group to another host): the agent leaves the role.
+    }
+    {$ENDIF}
+    function  Revoked:Boolean; virtual;
   end;
 
   {$IFDEF PORTUGUES}
@@ -262,7 +293,45 @@ type
   }
   {$ENDIF}
   TRedundancyTransport = class(TComponent)
+  private
+    FUsers:TList;  //of TDriverRedundancy pointing at this transport (main thread)
+  protected
+    {$IFDEF PORTUGUES}
+    {:
+    Tira este transporte de todos os drivers que o usam, esperando cada agente
+    deixar o papel. Um transporte com recursos proprios chama isto no inicio do
+    seu destrutor, antes de libera-los.
+    }
+    {$ELSE}
+    {:
+    Takes this transport away from every driver that uses it, waiting for each
+    agent to leave its role. A transport with resources of its own calls this
+    at the start of its destructor, before releasing them.
+    }
+    {$ENDIF}
+    procedure DetachUsers;
   public
+    destructor Destroy; override;
+    //: @exclude (TDriverRedundancy)
+    procedure AddUser(aUser:TDriverRedundancy);
+    //: @exclude (TDriverRedundancy)
+    procedure RemoveUser(aUser:TDriverRedundancy);
+    {$IFDEF PORTUGUES}
+    {:
+    O agente de um driver entra no grupo (CanBeMaster: o modo deixa ser mestre)
+    e sai dele (Part, com o mesmo CanBeMaster). Um transporte em rede usa isto para saber, mesmo quando o
+    driver esta' seguindo, quais grupos tem candidato neste host. Padrao: nada.
+    }
+    {$ELSE}
+    {:
+    The agent of a driver joins the group (CanBeMaster: its mode allows it to be
+    the master) and parts from it (Part, with the same CanBeMaster). A network transport uses this to know,
+    even while the driver follows, which groups have a candidate on this host.
+    Default: nothing.
+    }
+    {$ENDIF}
+    procedure Join(const Group:String; CanBeMaster:Boolean); virtual;
+    procedure Part(const Group:String; CanBeMaster:Boolean); virtual;
     {$IFDEF PORTUGUES}
     //: AllowOtherUsers: aceita seguidores de outros usuarios do sistema (so' com segredo).
     {$ELSE}
@@ -434,7 +503,11 @@ begin
     FRetryInterval:=TDriverRedundancy(Source).FRetryInterval;
     FPreemptDelay:=TDriverRedundancy(Source).FPreemptDelay;
     FSharedSecret:=TDriverRedundancy(Source).FSharedSecret;
-    FTransport:=TDriverRedundancy(Source).FTransport;
+    if FTransport<>TDriverRedundancy(Source).FTransport then begin
+      if FTransport<>nil then FTransport.RemoveUser(Self);
+      FTransport:=TDriverRedundancy(Source).FTransport;
+      if FTransport<>nil then FTransport.AddUser(Self);
+    end;
     Changed;
   end else
     inherited Assign(Source);
@@ -475,8 +548,73 @@ end;
 procedure TDriverRedundancy.SetTransport(AValue:TRedundancyTransport);
 begin
   if FTransport=AValue then exit;
+  if FTransport<>nil then FTransport.RemoveUser(Self);
   FTransport:=AValue;
+  if FTransport<>nil then FTransport.AddUser(Self);
   Changed;
+end;
+
+destructor TDriverRedundancy.Destroy;
+begin
+  if FTransport<>nil then FTransport.RemoveUser(Self);
+  FTransport:=nil;
+  inherited Destroy;
+end;
+
+procedure TDriverRedundancy.TransportGone;
+begin
+  FTransport:=nil;
+  //the driver stops its agent (it may be inside the transport) and starts it again on the
+  //default transport
+  if Assigned(FOnTransportGone) then FOnTransportGone(Self);
+end;
+
+{ TRedundancyListener }
+
+function TRedundancyListener.Revoked:Boolean;
+begin
+  Result:=false;
+end;
+
+{ TRedundancyTransport }
+
+destructor TRedundancyTransport.Destroy;
+begin
+  DetachUsers;
+  FreeAndNil(FUsers);
+  inherited Destroy;
+end;
+
+procedure TRedundancyTransport.AddUser(aUser:TDriverRedundancy);
+begin
+  if FUsers=nil then FUsers:=TList.Create;
+  if FUsers.IndexOf(aUser)<0 then FUsers.Add(aUser);
+end;
+
+procedure TRedundancyTransport.RemoveUser(aUser:TDriverRedundancy);
+begin
+  if FUsers<>nil then FUsers.Remove(aUser);
+end;
+
+procedure TRedundancyTransport.DetachUsers;
+var
+  u:TDriverRedundancy;
+begin
+  if FUsers=nil then exit;
+  //each one removes itself: the list shrinks as it goes
+  while FUsers.Count>0 do begin
+    u:=TDriverRedundancy(FUsers[FUsers.Count-1]);
+    FUsers.Delete(FUsers.Count-1);
+    u.TransportGone;
+  end;
+end;
+
+procedure TRedundancyTransport.Join(const Group:String; CanBeMaster:Boolean);
+begin
+end;
+
+procedure TRedundancyTransport.Part(const Group:String; CanBeMaster:Boolean);
+begin
 end;
 
 function TDriverRedundancy.EffectiveMode:TRedundancyMode;

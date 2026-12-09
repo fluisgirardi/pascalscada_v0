@@ -35,7 +35,7 @@ uses
   rockwelltagassistant, s7plustagassistant, s7pluscertpropedit, numexprtag, plcstructstring, S7PlusFamily, LGXDriver,
   XinJETCP, XinJEModbusRTU, DeltaTCP, InovanceTCP, H5UTagTCP, OPCUADriver, CodesysDriver, opcuatagassistant, CommPort,
   h5utagassistant, codesysxmlassistant,
-  SysUtils, pscadalog, ObjInspStrConsts, opcuaserver, opcuaserveredt, MQTTDriver,
+  SysUtils, pscadalog, ObjInspStrConsts, opcuaserver, opcuaserveredt, MQTTDriver, redundancynet,
   {$IFDEF FPC}
     LResources, PropEdits, ComponentEditors, IDECommands, MenuIntf, LCLType;
   {$ELSE}
@@ -109,7 +109,8 @@ begin
                                            TMutexServer,
                                            TMutexClient,
                                            TpSCADALogger,
-                                           TOPCUAServer]);
+                                           TOPCUAServer,
+                                           TRedundancyManager]);
   RegisterComponents(strTagsPallete,      [TPLCTagNumber,
                                            TPLCBlock,
                                            TPLCBlockElement,

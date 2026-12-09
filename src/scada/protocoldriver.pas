@@ -145,6 +145,7 @@ type
     procedure SetRedundancy(AValue:TDriverRedundancy);
     //: Tells the driver (DeviceAccessChanged) and its port when the access to the device changes; no driver lock held.
     procedure RedundancyAccessChanged(OldRole, NewRole:TRedundancyRole);
+    procedure RedundancyTransportGone(Sender:TObject);
     function  AccessOf(Role:TRedundancyRole):Boolean;
     procedure RedundancySettingsChanged(Sender:TObject);
     function  GetRedundancyRole:TRedundancyRole;
@@ -1107,6 +1108,7 @@ begin
   FRedundancyRole := Ord(rrStandalone);
   FRedundancy := TDriverRedundancy.Create(Self);
   FRedundancy.OnChange := @RedundancySettingsChanged;
+  FRedundancy.OnTransportGone := @RedundancyTransportGone;
 
   PScanUpdateThread := TScanUpdate.Create(true, Self, @UpdateUserTime);
   {$IFNDEF WINCE}
@@ -2331,6 +2333,17 @@ end;
 
 procedure TProtocolDriver.DeviceAccessChanged(Allowed:Boolean);
 begin
+end;
+
+procedure TProtocolDriver.RedundancyTransportGone(Sender:TObject);
+begin
+  //the transport (a TRedundancyManager) is being destroyed: the agent lets go of it before
+  //this returns, then starts again on the default transport
+  if FRedundancyAgent<>nil then
+    TRedundancyAgent(FRedundancyAgent).DetachTransport;
+  //the owner is going too: nothing to start again
+  if not (csDestroying in ComponentState) then
+    RedundancySettingsChanged(Self);
 end;
 
 function TProtocolDriver.LocalDeviceConnected:Boolean;

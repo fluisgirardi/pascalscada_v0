@@ -200,6 +200,13 @@ type
     procedure ApplySettings;
     procedure Elect;
     procedure LeaveRole;
+  private
+    //the group this agent told its transport it is in (Join/Part); agent thread
+    FJoinedTransport:TRedundancyTransport;
+    FJoinedGroup:String;
+    FJoinedCanMaster:Boolean;
+    procedure UpdateJoin(Transport:TRedundancyTransport; const Group:String; Mode:TRedundancyMode);
+    procedure PartJoined;
     procedure LeaveMaster;
     procedure LeaveFollower(const Why:String);
     function  ConnectAsFollower(Transport:TRedundancyTransport; const Group:String):Boolean;
@@ -235,6 +242,18 @@ type
     procedure SettingsChanged;
     //: Leaves the role and stops the thread; the driver goes standalone.
     procedure Shutdown;
+    {$IFDEF PORTUGUES}
+    {:
+    O transporte vai ser destruido: para a thread, deixa o papel e sai do grupo,
+    antes de retornar. SettingsChanged a inicia de novo.
+    }
+    {$ELSE}
+    {:
+    The transport is about to be destroyed: stops the thread, leaves the role
+    and parts from the group before returning. SettingsChanged starts it again.
+    }
+    {$ENDIF}
+    procedure DetachTransport;
 
     procedure TagRegistered(TagObj:TTag); override;
     procedure TagUnregistered(TagObj:TTag); override;
@@ -815,6 +834,7 @@ begin
     FreeAndNil(FThread);
   end;
   LeaveRole;
+  PartJoined;
   FState:=asIdle;
   SetDriverRole(rrStandalone);
 end;
@@ -846,6 +866,14 @@ begin
         FWake.WaitFor(FRetryInterval);
     end;
     asMaster: begin
+      //the network gave the group to another host
+      if (FListener<>nil) and FListener.Revoked then begin
+        Log('the master role of '+FActiveGroup+' was given to another host');
+        LeaveMaster;
+        FState:=asElecting;
+        SetDriverRole(rrElecting);
+        exit;
+      end;
       DropClosedPeers;
       PushDeviceState;
       PushValues;
@@ -895,11 +923,60 @@ begin
   end;
 
   if mode=rmDisabled then begin
+    PartJoined;
     FState:=asIdle;
     SetDriverRole(rrStandalone);
-  end else if FState=asIdle then begin
+  end else begin
+    //a follower stays a candidate of the network while it follows (preemption)
+    UpdateJoin(transport, group, mode);
+  end;
+  if (mode<>rmDisabled) and (FState=asIdle) then begin
     FState:=asElecting;
     SetDriverRole(rrElecting);
+  end;
+end;
+
+procedure TRedundancyAgent.UpdateJoin(Transport:TRedundancyTransport; const Group:String; Mode:TRedundancyMode);
+var
+  canMaster:Boolean;
+begin
+  canMaster:=Mode in [rmAuto, rmPreferMaster];
+  if (Transport=FJoinedTransport) and (Group=FJoinedGroup) and (canMaster=FJoinedCanMaster) then exit;
+  PartJoined;
+  FJoinedTransport:=Transport;
+  FJoinedGroup:=Group;
+  FJoinedCanMaster:=canMaster;
+  if Transport<>nil then
+    Transport.Join(Group, canMaster);
+end;
+
+procedure TRedundancyAgent.PartJoined;
+begin
+  if FJoinedTransport<>nil then
+    FJoinedTransport.Part(FJoinedGroup, FJoinedCanMaster);
+  FJoinedTransport:=nil;
+  FJoinedGroup:='';
+end;
+
+procedure TRedundancyAgent.DetachTransport;
+begin
+  if FThread<>nil then begin
+    FThread.Terminate;
+    FWake.SetEvent;
+    FThread.WaitFor;
+    FreeAndNil(FThread);
+  end;
+  LeaveRole;
+  PartJoined;
+  FActiveTransport:=nil;
+  FState:=asIdle;
+  SetDriverRole(rrElecting);
+  FCfgLock.Enter;
+  try
+    FTransport:=nil;
+    FCfgChanged:=true;
+  finally
+    FCfgLock.Leave;
   end;
 end;
 
@@ -929,6 +1006,7 @@ begin
   FActiveGroup:=group;
   FActiveTransport:=transport;
   FActiveSecret:=secret;
+  UpdateJoin(transport, group, mode);
 
   //during a handover only the chosen one takes the group; the others look for it
   if (mode<>rmFollowerOnly) and not holdOff then begin
@@ -1505,6 +1583,16 @@ end;
 
 procedure TRedundancyAgent.FollowerClosed(Sender:TObject);
 begin
+  //a channel that ends during the handshake ends the wait for it at once
+  FFollowLock.Enter;
+  try
+    if Sender=FChannel then begin
+      FChallenge.SetEvent;
+      FWelcome.SetEvent;
+    end;
+  finally
+    FFollowLock.Leave;
+  end;
   FWake.SetEvent;
 end;
 

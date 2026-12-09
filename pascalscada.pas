@@ -39,7 +39,7 @@ uses
   opcuaserver, MQTTProtocol, MQTTClient, MQTTDriver, CodesysDriver, 
   CodesysSymbolClient, XinJEModbusRTU, redundancytypes, 
   redundancymemtransport, redundancyagent, redundancyauth, 
-  redundancylocaltransport, LazarusPackageIntf;
+  redundancylocaltransport, redundancynet, LazarusPackageIntf;
 
 implementation
 

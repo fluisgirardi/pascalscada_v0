@@ -40,6 +40,7 @@ uses
   ut.redundancy,
   ut.redundancylocal,
   ut.redundancyport,
+  ut.redundancynet,
   ut.plcstring,
   ut.messagespool,
   ut.plcmemorymanager2,
