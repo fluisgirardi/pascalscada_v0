@@ -30,6 +30,10 @@ tags. Everything is also available from code when you need finer control.
   (`THMITrendViewer`, test stage).
 - **Utilities.** Linear scaling, tag queues, a protocol logger, network
   mutexes and an OPC UA server.
+- **Driver redundancy.** Several processes or machines run the same drivers;
+  one master talks to the device and the others follow it and take over when
+  it fails (`Redundancy` property of every driver, `TRedundancyManager` between
+  machines).
 - **Cross-platform.** The runtime units are written in Object Pascal for FPC
   and Lazarus; individual drivers may have platform restrictions (noted in
   their documentation).
@@ -99,7 +103,7 @@ required.
 ### Utilities and services
 
 `TScalesQueue`, `TLinearScaleProcessor`, `TUserScale`, `TMutexServer`,
-`TMutexClient`, `TpSCADALogger`, `TOPCUAServer`, plus the HMI and recipe
+`TMutexClient`, `TpSCADALogger`, `TOPCUAServer`, `TRedundancyManager`, plus the HMI and recipe
 control libraries.
 
 ## Installation
@@ -185,6 +189,8 @@ table, avoiding manual transcription of addresses:
   the CODESYS V3 protocol and chapter 33 on the trend curve viewer) is
   distributed separately from this repository.
 - Trend curve viewer documentation (in-repo): `docs/trend_viewer_en.md`.
+- Driver redundancy: `docs/site/en/driver-redundancy.md` (example
+  `laz_redundancy`).
 - Ready-to-open Lazarus projects live in `examples/`, including
   `laz_modbus_tcp_example`, `laz_mqtt_console`, `laz_opcua_client`,
   `laz_s7commplus_structitems_gui`, `laz_linear_scalling` and many more.

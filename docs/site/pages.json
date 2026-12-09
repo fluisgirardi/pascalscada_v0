@@ -123,6 +123,20 @@
       "menu_item": 453
     },
     {
+      "slug": "driver-redundancy",
+      "id": null,
+      "title": {
+        "en": "Driver redundancy",
+        "pb": "Redundância de drivers"
+      },
+      "menu": {
+        "parent": 170,
+        "after": "tmutexserver-and-tmutexclient"
+      },
+      "menu_item": null,
+      "hold": "driver redundancy is not in the OPM release yet"
+    },
+    {
       "slug": "hmidbconnection",
       "id": 450,
       "title": {
