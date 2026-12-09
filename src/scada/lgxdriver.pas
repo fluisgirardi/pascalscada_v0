@@ -3917,7 +3917,7 @@ var
   FLGXPrgList: TLGXProgramList;
   i, idx: Integer;
 begin
-  if Assigned(PCommPort) and PCommPort.ReallyActive and (GetConnectionID<>0) then begin
+  if Assigned(PCommPort) and DeviceAccessAllowed and PCommPort.LocalReallyActive and (GetConnectionID<>0) then begin
     aConnID := PCommPort.getPortId;
     try
       FLGXGlobalMutex.Enter;

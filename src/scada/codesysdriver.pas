@@ -130,6 +130,10 @@ type
     constructor Create(AOwner:TComponent); override;
     destructor Destroy; override;
     function NeedsExternalPort:Boolean; override;
+    //: Redundancy: the session is dropped while another process is the master.
+    procedure DeviceAccessChanged(Allowed:Boolean); override;
+    //: Redundancy: whether the session is up (what the master tells its followers).
+    function LocalDeviceConnected:Boolean; override;
     function SizeOfTag(aTag:TTag; isWrite:Boolean; var ProtocolTagType:TProtocolTagType):BYTE; override;
     function HasTabBuilderEditor:Boolean; override;
     procedure OpenTagEditor(InsertHook:TAddTagInEditorHook; CreateProc:TCreateTagProc); override;
@@ -302,6 +306,30 @@ end;
 procedure TCodesysSymbolDriver.UnlockItems;
 begin
   if Assigned(FItemsCS) then FItemsCS.Leave;
+end;
+
+procedure TCodesysSymbolDriver.DeviceAccessChanged(Allowed:Boolean);
+begin
+  //the scans are stopped already (follower): the locks only wait for a sync call in progress
+  while not FPause.ResetEvent do
+    CrossThreadSwitch;
+  FWriteCS.Enter;
+  FReadCS.Enter;
+  try
+    if Allowed then
+      FNextConnect := 0  //the master connects at once, not after the reconnect interval
+    else
+      DropConnection(ioGatewayUnavailable);
+  finally
+    FReadCS.Leave;
+    FWriteCS.Leave;
+    FPause.SetEvent;
+  end;
+end;
+
+function TCodesysSymbolDriver.LocalDeviceConnected:Boolean;
+begin
+  Result := (FClient<>nil) and FClient.Connected;
 end;
 
 function TCodesysSymbolDriver.NeedsExternalPort:Boolean;

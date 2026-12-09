@@ -193,6 +193,8 @@ type
     FShadows:specialize TObjectDictionary<String, TShadow>;
     FShadowOwner:TComponent;
     FPushInterval:Cardinal;
+    FLastDeviceState:LongInt; //what the followers were told last (-1: nothing yet); agent thread
+    procedure PushDeviceState;
 
     procedure Run;
     procedure ApplySettings;
@@ -563,6 +565,10 @@ begin
   else
     w.Bin(nil);
   FChannel.Send(w.Frame);
+  //a new follower learns at once whether the master reaches the device
+  w.Init(rmsgDeviceState);
+  w.U8(Ord(TProtocolDriverAccess(FAgent.FDriver).LocalDeviceConnected));
+  FChannel.Send(w.Frame);
 end;
 
 procedure TMasterPeer.HandleFrame(Sender:TRedundancyChannel; const Frame:TBytes);
@@ -841,6 +847,7 @@ begin
     end;
     asMaster: begin
       DropClosedPeers;
+      PushDeviceState;
       PushValues;
       CheckHandover;
       if FState=asMaster then
@@ -1031,10 +1038,35 @@ end;
 // master
 ////////////////////////////////////////////////////////////////////////////////
 
+procedure TRedundancyAgent.PushDeviceState;
+var
+  st, i:LongInt;
+  peer:TMasterPeer;
+  w:TRedundancyFrameWriter;
+begin
+  st:=Ord(TProtocolDriverAccess(FDriver).LocalDeviceConnected);
+  if st=FLastDeviceState then exit;
+  FLastDeviceState:=st;
+  FMasterLock.Enter;
+  try
+    for i:=0 to FPeers.Count-1 do begin
+      peer:=TMasterPeer(FPeers[i]);
+      if peer.FDetached or (not peer.FWelcomed) or peer.FChannel.Closed then continue;
+      w.Init(rmsgDeviceState);
+      w.U8(st);
+      peer.FChannel.Send(w.Frame);
+    end;
+  finally
+    FMasterLock.Leave;
+  end;
+end;
+
 procedure TRedundancyAgent.BecomeMaster(aListener:TRedundancyListener);
 var
   sub:TFollowerSub;
 begin
+  FLastDeviceState:=-1;
+  TProtocolDriverAccess(FDriver).SetMasterDeviceConnected(false);
   FMasterLock.Enter;
   try
     FListener:=aListener;
@@ -1464,6 +1496,8 @@ begin
     ch.Close;
     ch.Free;
   end;
+  //no master: nobody known to reach the device
+  TProtocolDriverAccess(FDriver).SetMasterDeviceConnected(false);
   FState:=asElecting;
   SetDriverRole(rrElecting);
   Log(Why);
@@ -1509,6 +1543,8 @@ begin
           FMasterProof:=r.Bin;
           FWelcome.SetEvent;
         end;
+        rmsgDeviceState:
+          TProtocolDriverAccess(FDriver).SetMasterDeviceConnected(r.U8<>0);
         rmsgHandover: begin
           if r.U8=0 then
             //another follower takes over: wait for it instead of racing it

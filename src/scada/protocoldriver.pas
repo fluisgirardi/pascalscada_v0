@@ -140,7 +140,12 @@ type
     FRedundancyRole:LongInt;  //a TRedundancyRole, read without locks
     FRedundancyAgent:TRedundancyDriverHooks;
     FOnRedundancyRoleChange:TNotifyEvent;
+    FPortUseCS:TCriticalSection; //PCommPort for the redundancy (the port is told off the main thread)
+    FMasterDeviceConnected:LongInt; //follower: whether its master reaches the device (from the master)
     procedure SetRedundancy(AValue:TDriverRedundancy);
+    //: Tells the driver (DeviceAccessChanged) and its port when the access to the device changes; no driver lock held.
+    procedure RedundancyAccessChanged(OldRole, NewRole:TRedundancyRole);
+    function  AccessOf(Role:TRedundancyRole):Boolean;
     procedure RedundancySettingsChanged(Sender:TObject);
     function  GetRedundancyRole:TRedundancyRole;
     //: True while the driver must not talk to the device (follower, or looking for the master).
@@ -360,6 +365,52 @@ type
     function  NotifyThisEvents:TNotifyThisEvents; virtual;
 
     function NeedsExternalPort:Boolean; virtual;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Redundancia: chamado quando o driver ganha (Allowed verdadeiro, virou mestre
+    ou saiu da redundancia) ou perde (seguidor, ou procurando o mestre) o direito
+    de falar com o equipamento. A porta de comunicacao ja' e' tratada pela classe
+    base (fica em espera, ver TCommPortDriver.RedundancyStandby); um driver que
+    tem a propria conexao (OPC UA, MQTT, Codesys) a derruba aqui, para o
+    equipamento ver uma conexao so'. Roda na thread do agente de redundancia,
+    sem as travas do driver; nenhuma varredura do papel antigo esta' em andamento.
+    }
+    {$ELSE}
+    {:
+    Redundancy: called when the driver gains (Allowed true: it became the master
+    or left the redundancy) or loses (follower, or looking for the master) the
+    right to talk to the device. The communication port is handled by the base
+    class already (it stands by, see TCommPortDriver.RedundancyStandby); a
+    driver with a connection of its own (OPC UA, MQTT, Codesys) drops it here,
+    so that the device sees a single connection. Runs on the thread of the
+    redundancy agent, without the driver's locks; no scan of the old role is in
+    progress.
+    }
+    {$ENDIF}
+    procedure DeviceAccessChanged(Allowed:Boolean); virtual;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Se este processo esta' conectado ao equipamento: por padrao, se a porta de
+    comunicacao esta' de fato aberta (TCommPortDriver.LocalReallyActive). Um
+    driver com conexao propria (OPC UA, MQTT, Codesys) informa a dela. E' o que
+    o mestre manda aos seguidores (ver DeviceConnected); pode ser chamado de
+    qualquer thread, sem as travas do driver.
+    }
+    {$ELSE}
+    {:
+    Whether this process is connected to the device: by default, whether the
+    communication port is really open (TCommPortDriver.LocalReallyActive). A
+    driver with a connection of its own (OPC UA, MQTT, Codesys) tells its own.
+    It is what the master sends to the followers (see DeviceConnected); may be
+    called from any thread, without the driver's locks.
+    }
+    {$ENDIF}
+    function LocalDeviceConnected:Boolean; virtual;
+
+    //: Redundancy: the agent of a follower stores here what its master tells.
+    procedure SetMasterDeviceConnected(AValue:Boolean);
 
     {$IFDEF PORTUGUES}
     {:
@@ -914,6 +965,37 @@ type
 
     {$IFDEF PORTUGUES}
     {:
+    Se o driver pode falar com o equipamento agora: fora da redundancia, como
+    mestre e sempre em tempo de projeto; nao como seguidor ou procurando o mestre.
+    }
+    {$ELSE}
+    {:
+    Whether the driver may talk to the device now: outside the redundancy, as the
+    master and always at design time; not as a follower or looking for the master.
+    }
+    {$ENDIF}
+    function DeviceAccessAllowed:Boolean;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Se o equipamento esta' conectado. Num seguidor (ou procurando o mestre) e' o
+    que o mestre informou pelo grupo redundante - falso sem mestre -; nos outros
+    casos, a conexao deste processo (LocalDeviceConnected). Uma porta em espera
+    responde isto em TCommPortDriver.ReallyActive.
+    }
+    {$ELSE}
+    {:
+    Whether the device is connected. On a follower (or while looking for the
+    master) it is what the master told through the redundant group - false with
+    no master -; otherwise, the connection of this process
+    (LocalDeviceConnected). A port that stands by answers this in
+    TCommPortDriver.ReallyActive.
+    }
+    {$ENDIF}
+    function DeviceConnected:Boolean;
+
+    {$IFDEF PORTUGUES}
+    {:
     Redundancia: varios processos (ou maquinas) com o mesmo driver, e so' um,
     o mestre, fala com o equipamento; os outros recebem os valores dele.
     }
@@ -1020,6 +1102,7 @@ begin
   FPause := TCrossEvent.Create(true, true);
 
   PCallersCS := TCriticalSection.Create;
+  FPortUseCS := TCriticalSection.Create;
 
   FRedundancyRole := Ord(rrStandalone);
   FRedundancy := TDriverRedundancy.Create(Self);
@@ -1095,6 +1178,7 @@ begin
   
   FreeAndNil(PTags);
   PCallersCS.Destroy;
+  FreeAndNil(FPortUseCS);
   FreeAndNil(FRedundancyAgent);
   FreeAndNil(FRedundancy);
   inherited Destroy;
@@ -1102,34 +1186,54 @@ end;
 
 
 procedure TProtocolDriver.SetCommPort(CommPort:TCommPortDriver);
+var
+  oldPort:TCommPortDriver;
+  changed:Boolean;
 begin
+  //first, before the driver's locks: the redundancy agent holds it while it tells the port
+  //(and never takes the driver's locks then), so the port cannot go away under it
+  FPortUseCS.Enter;
   try
-    //tenta entrar no Mutex
-    //try enter on mutex
-    while not FPause.ResetEvent do
-      CrossThreadSwitch;
+    oldPort:=nil;
+    changed:=false;
+    try
+      //tenta entrar no Mutex
+      //try enter on mutex
+      while not FPause.ResetEvent do
+        CrossThreadSwitch;
 
-    FWriteCS.Enter;
-    FReadCS.Enter;
+      FWriteCS.Enter;
+      FReadCS.Enter;
 
-    //se for a mesma porta cai fora...
-    //if is the same communication port, exit.
-    if CommPort=PCommPort then exit;
+      //se for a mesma porta cai fora...
+      //if is the same communication port, exit.
+      if CommPort=PCommPort then exit;
 
-    if PCommPort<>nil then begin
-      if PCommPort.LockedBy=PDriverID then
-        PCommPort.Unlock(PDriverID);
-      PCommPort.DelProtocol(Self);
+      oldPort:=PCommPort;
+      if PCommPort<>nil then begin
+        if PCommPort.LockedBy=PDriverID then
+          PCommPort.Unlock(PDriverID);
+        PCommPort.DelProtocol(Self);
+      end;
+
+      if CommPort<>nil then begin
+        CommPort.AddProtocol(Self);
+      end;
+      PCommPort := CommPort;
+      changed:=true;
+    finally
+      FReadCS.Leave;
+      FWriteCS.Leave;
+      FPause.SetEvent;
     end;
-
-    if CommPort<>nil then begin
-      CommPort.AddProtocol(Self);
+    //redundancy: the old port may have lost its last driver that uses the device, the new
+    //one may have only followers now (no driver lock held: a port may open here)
+    if changed then begin
+      if oldPort<>nil then oldPort.UpdateDeviceUse;
+      if CommPort<>nil then CommPort.UpdateDeviceUse;
     end;
-    PCommPort := CommPort;
   finally
-    FReadCS.Leave;
-    FWriteCS.Leave;
-    FPause.SetEvent;
+    FPortUseCS.Leave;
   end;
 end;
 
@@ -2124,13 +2228,24 @@ begin
 end;
 
 procedure TProtocolDriver.RedundancySettingsChanged(Sender:TObject);
+var
+  old:TRedundancyRole;
 begin
+  //at design time there is no redundancy: the driver stays standalone (the Tag Builders
+  //and the editors talk to the device through it)
+  if csDesigning in ComponentState then exit;
+
   //no scan while a redundant driver has not found its role (also while it is loaded)
+  old:=GetRedundancyRole;
   if FRedundancy.Mode<>rmDisabled then begin
-    if GetRedundancyRole=rrStandalone then
+    if old=rrStandalone then begin
       InterLockedExchange(FRedundancyRole, Ord(rrElecting));
-  end else if FRedundancyAgent=nil then
+      RedundancyAccessChanged(old, rrElecting);
+    end;
+  end else if FRedundancyAgent=nil then begin
     InterLockedExchange(FRedundancyRole, Ord(rrStandalone));
+    RedundancyAccessChanged(old, rrStandalone);
+  end;
 
   if [csLoading, csReading, csDesigning, csDestroying]*ComponentState<>[] then exit;
   StartRedundancyAgent;
@@ -2196,11 +2311,79 @@ begin
     FPause.SetEvent;
   end;
   if old=NewRole then exit;
+  RedundancyAccessChanged(old, NewRole);
   if PSLogWants(lcConnection, llInfo) then
     PSLog(Self, lcConnection, llInfo, Format('redundancy role: %s -> %s',
           [RedundancyRoleName(old), RedundancyRoleName(NewRole)]));
   if Assigned(FOnRedundancyRoleChange) and not (csDestroying in ComponentState) then
     TThread.Queue(nil, @DoRedundancyRoleChange);
+end;
+
+function TProtocolDriver.AccessOf(Role:TRedundancyRole):Boolean;
+begin
+  Result:=Role in [rrStandalone, rrMaster];
+end;
+
+function TProtocolDriver.DeviceAccessAllowed:Boolean;
+begin
+  Result:=(csDesigning in ComponentState) or AccessOf(GetRedundancyRole);
+end;
+
+procedure TProtocolDriver.DeviceAccessChanged(Allowed:Boolean);
+begin
+end;
+
+function TProtocolDriver.LocalDeviceConnected:Boolean;
+var
+  port:TCommPortDriver;
+begin
+  port:=PCommPort;
+  Result:=(port<>nil) and port.LocalReallyActive;
+end;
+
+procedure TProtocolDriver.SetMasterDeviceConnected(AValue:Boolean);
+begin
+  InterLockedExchange(FMasterDeviceConnected, Ord(AValue));
+end;
+
+function TProtocolDriver.DeviceConnected:Boolean;
+begin
+  if RedundancyFollows then
+    Result:=InterLockedExchangeAdd(FMasterDeviceConnected, 0)<>0
+  else
+    Result:=LocalDeviceConnected;
+end;
+
+procedure TProtocolDriver.RedundancyAccessChanged(OldRole, NewRole:TRedundancyRole);
+var
+  allowed:Boolean;
+begin
+  allowed:=AccessOf(NewRole);
+  if AccessOf(OldRole)=allowed then exit;
+  if csDestroying in ComponentState then exit;
+  //a connection of the driver's own goes before the port, as the port goes before it
+  //comes back: the device never sees the old master and the new one at once from here
+  if not allowed then
+    try
+      DeviceAccessChanged(false);
+    except
+      on E:Exception do
+        PSLog(Self, lcConnection, llError, 'DeviceAccessChanged raised '+E.ClassName+': '+E.Message);
+    end;
+  FPortUseCS.Enter;
+  try
+    if PCommPort<>nil then
+      PCommPort.UpdateDeviceUse;
+  finally
+    FPortUseCS.Leave;
+  end;
+  if allowed then
+    try
+      DeviceAccessChanged(true);
+    except
+      on E:Exception do
+        PSLog(Self, lcConnection, llError, 'DeviceAccessChanged raised '+E.ClassName+': '+E.Message);
+    end;
 end;
 
 procedure TProtocolDriver.DoRedundancyRoleChange;

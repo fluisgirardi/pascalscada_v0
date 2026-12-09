@@ -426,6 +426,15 @@ type
     //: Notifies the OnCommPortDisconnected event when a connection is lost (usefull in TCP/IP)
     {$ENDIF}
     procedure DoPortDisconnected(sender:TObject); virtual;
+  private
+    //redundancy: the port is closed while none of its drivers may use the device
+    FStandby:Boolean;
+    FStandbyCS:SyncObjs.TCriticalSection;   //serializes SetActive and UpdateDeviceUse
+    FProtocolsCS:SyncObjs.TCriticalSection; //guards FDrivers (read off the main thread)
+    FDrivers:array of TComponent;           //the protocol drivers linked, whichever list holds them
+    function  DriversNeedTheDevice:Boolean;
+    function  MasterReachesTheDevice:Boolean;
+    procedure DoSetActive(v:Boolean);
   protected
     {$IFDEF PORTUGUES}
     //: Variável responsável por armazenar o estado atual do driver
@@ -943,6 +952,23 @@ type
 
     {$IFDEF PORTUGUES}
     {:
+    Se a porta deste processo esta' de fato aberta (o que decide se ha' I/O).
+    Difere de ReallyActive so' em espera (redundancia): aqui e' falso, la' e' o
+    estado da conexao do mestre. Uma porta concreta sobrescreve este, nao
+    ReallyActive.
+    }
+    {$ELSE}
+    {:
+    Whether the port of this process is really open (what decides whether there
+    is I/O). It differs from ReallyActive only in standby (redundancy): false
+    here, the state of the master's connection there. A concrete port overrides
+    this one, not ReallyActive.
+    }
+    {$ENDIF}
+    function LocalReallyActive:Boolean; virtual;
+
+    {$IFDEF PORTUGUES}
+    {:
     Espera ate @code(TimeoutMs) milisegundos por dados para ler, SEM consumi-los e SEM
     contar como erro de comunicacao se nada chegar. Permite a um driver que recebe
     mensagens espontaneas do equipamento (ex.: notificacoes do S7CommPlus) verificar se
@@ -1079,6 +1105,40 @@ type
     // variavel onde vai ser armazenado do bytes de recebimento e envio para amostra
     property Traffic_receiver:AnsiString read FTraffic_receiver;
     property Traffic_send:AnsiString read FTraffic_send;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Redundancia: confere de novo se algum driver ligado a esta porta pode usar o
+    equipamento (ver TProtocolDriver.DeviceAccessAllowed). Se nenhum pode, a
+    porta fecha a conexao e fica em espera (RedundancyStandby), sem mudar Active;
+    quando um deles pode de novo, a porta reabre se Active for verdadeiro. Os
+    drivers chamam isto quando o papel deles muda; nao chame segurando as travas
+    de um driver.
+    }
+    {$ELSE}
+    {:
+    Redundancy: checks again whether any driver linked to this port may use the
+    device (see TProtocolDriver.DeviceAccessAllowed). If none may, the port
+    closes its connection and stands by (RedundancyStandby), Active unchanged;
+    when one of them may again, the port reopens if Active is true. Drivers call
+    this when their role changes; do not call it holding the locks of a driver.
+    }
+    {$ENDIF}
+    procedure UpdateDeviceUse;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Verdadeiro enquanto todos os drivers desta porta seguem outro processo
+    (redundancia): a porta fica fechada mesmo com Active verdadeiro e
+    ReallyActive retorna falso.
+    }
+    {$ELSE}
+    {:
+    True while every driver of this port follows another process (redundancy):
+    the port stays closed even with Active true and ReallyActive returns false.
+    }
+    {$ENDIF}
+    property RedundancyStandby:Boolean read FStandby;
   end;
 
 {$IFNDEF FPC}
@@ -1262,6 +1322,8 @@ begin
   FWriteRetries:=3;
   PIOCmdCS := SyncObjs.TCriticalSection.Create;
   PLockCS  := SyncObjs.TCriticalSection.Create;
+  FStandbyCS := SyncObjs.TCriticalSection.Create;
+  FProtocolsCS := SyncObjs.TCriticalSection.Create;
   PLockEvent := TCrossEvent.Create(True, True);
   PUnlocked:=0;
   PClearBufOnErr := true;
@@ -1313,6 +1375,8 @@ begin
   SetLength(Protocols,0);
   PIOCmdCS.Destroy;
   PLockCS.Destroy;
+  FreeAndNil(FStandbyCS);
+  FreeAndNil(FProtocolsCS);
   PLockEvent.Destroy;
   inherited Destroy;
 end;
@@ -1352,6 +1416,18 @@ begin
       SetLength(Protocols,c+1);
       Protocols[c] := Prot;
     end;
+    //a protocol driver goes to EventInterfaces (it implements the notifications): the
+    //redundancy needs the drivers themselves
+    if Prot is TProtocolDriver then begin
+      FProtocolsCS.Enter;
+      try
+        c:=Length(FDrivers);
+        SetLength(FDrivers, c+1);
+        FDrivers[c]:=Prot;
+      finally
+        FProtocolsCS.Leave;
+      end;
+    end;
   end;
 end;
 
@@ -1384,6 +1460,18 @@ begin
       Protocols[c] := Protocols[High(Protocols)];
       SetLength(Protocols,High(Protocols));
     end;
+  end;
+
+  FProtocolsCS.Enter;
+  try
+    for c:=0 to High(FDrivers) do
+      if FDrivers[c]=Prot then begin
+        FDrivers[c]:=FDrivers[High(FDrivers)];
+        SetLength(FDrivers, High(FDrivers));
+        break;
+      end;
+  finally
+    FProtocolsCS.Leave;
   end;
 end;
 
@@ -1623,6 +1711,31 @@ end;
 
 function TCommPortDriver.ReallyActive:Boolean;
 begin
+  //in standby the device is reached by the master, in another process: that is what shows
+  if FStandby then
+    Result:=PActive and MasterReachesTheDevice
+  else
+    Result:=LocalReallyActive;
+end;
+
+function TCommPortDriver.MasterReachesTheDevice:Boolean;
+var
+  c:LongInt;
+begin
+  Result:=false;
+  if FProtocolsCS=nil then exit;
+  FProtocolsCS.Enter;
+  try
+    for c:=0 to High(FDrivers) do
+      if TProtocolDriver(FDrivers[c]).DeviceConnected then
+        exit(true);
+  finally
+    FProtocolsCS.Leave;
+  end;
+end;
+
+function TCommPortDriver.LocalReallyActive:Boolean;
+begin
   if [csDesigning]*ComponentState<>[] then begin
     if FExclusiveDevice then begin
       Result:=false;
@@ -1630,7 +1743,7 @@ begin
       Result:=PActive;
     end;
   end else
-    Result:=PActive;
+    Result:=PActive and not FStandby;
 end;
 
 procedure TCommPortDriver.RenewHandle;
@@ -1644,8 +1757,6 @@ begin
 end;
 
 procedure TCommPortDriver.SetActive(v:Boolean);
-var
-   x:boolean;
 begin
   //se esta carregando as propriedades
   //if it is being loading.
@@ -1653,6 +1764,20 @@ begin
     FReadActive := v;
     exit;
   end;
+
+  if FStandbyCS=nil then exit; //destroyed already (Destroy sets Active after the end)
+  FStandbyCS.Enter;
+  try
+    DoSetActive(v);
+  finally
+    FStandbyCS.Leave;
+  end;
+end;
+
+procedure TCommPortDriver.DoSetActive(v:Boolean);
+var
+   x:boolean;
+begin
 
   //evita a abertura/fechamento da porta em edição, quando um dispositivo
   //e de uso exclusivo (porta serial).
@@ -1667,6 +1792,10 @@ begin
     end else begin
       PActive := false;
     end;
+  end else if FStandby then begin
+    //the drivers follow another process: what is asked is kept, the device stays closed
+    //(it was closed when the standby began) until one of them may use it
+    PActive:=v;
   end else begin
     if v then begin
        InternalPortStart(x);
@@ -1675,6 +1804,49 @@ begin
        InternalPortStop(x);
        PActive:=x=false
     end;
+  end;
+end;
+
+function TCommPortDriver.DriversNeedTheDevice:Boolean;
+var
+  c:LongInt;
+begin
+  FProtocolsCS.Enter;
+  try
+    //a port with no driver is used by whoever opened it
+    Result:=Length(FDrivers)=0;
+    for c:=0 to High(FDrivers) do
+      if TProtocolDriver(FDrivers[c]).DeviceAccessAllowed then
+        exit(true);
+  finally
+    FProtocolsCS.Leave;
+  end;
+end;
+
+procedure TCommPortDriver.UpdateDeviceUse;
+var
+  standby, x:Boolean;
+begin
+  if (FStandbyCS=nil) or ([csDestroying, csDesigning]*ComponentState<>[]) then exit;
+  FStandbyCS.Enter;
+  try
+    standby:=not DriversNeedTheDevice;
+    if standby=FStandby then exit;
+    //ReallyActive turns false first: no new I/O starts on a port about to close
+    FStandby:=standby;
+    //while the form is loaded PActive is still false: Loaded opens it (or not)
+    if PActive and not (FExclusiveDevice and (csDesigning in ComponentState)) then begin
+      if standby then begin
+        LogConnection(llInfo, 'standby: the drivers of this port follow another process');
+        InternalPortStop(x);
+      end else begin
+        LogConnection(llInfo, 'standby ends: a driver of this port may use the device');
+        InternalPortStart(x);
+        PActive:=x;
+      end;
+    end;
+  finally
+    FStandbyCS.Leave;
   end;
 end;
 
@@ -1730,7 +1902,7 @@ begin
 
     PIOCmdCS.Enter;
     InIOCmdCS:=true;
-    if (not ReallyActive) then
+    if (not LocalReallyActive) then
        exit;
 
     if Assigned(OnBegin) then
@@ -1841,7 +2013,7 @@ begin
     PPacket^.Res2 := nil;
     SetLength(PPacket^.BufferToRead,BytesToRead);
 
-    if (not ReallyActive) then
+    if (not LocalReallyActive) then
       exit;
 
     //o aviso de comeco solta a secao critica de quem chamou, e o de fim a
@@ -1888,7 +2060,7 @@ begin
   try
      PIOCmdCS.Enter;
      //verify if the communication port is active.
-     if ReallyActive then begin
+     if LocalReallyActive then begin
        //try
          //executes the I/O command.
          IOCommand(cmd,Packet);

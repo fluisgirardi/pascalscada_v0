@@ -200,6 +200,10 @@ type
     constructor Create(AOwner:TComponent); override;
     destructor Destroy; override;
     function NeedsExternalPort:Boolean; override;
+    //: Redundancy: the session is dropped while another process is the master.
+    procedure DeviceAccessChanged(Allowed:Boolean); override;
+    //: Redundancy: whether the session is up (what the master tells its followers).
+    function LocalDeviceConnected:Boolean; override;
     function SizeOfTag(aTag:TTag; isWrite:Boolean; var ProtocolTagType:TProtocolTagType):BYTE; override;
     function SupportsListTags:Boolean; override;
     function HasTabBuilderEditor:Boolean; override;
@@ -442,6 +446,25 @@ begin
   FreeAndNil(FItems);
   FreeAndNil(FBySerial);
   FreeAndNil(FClient); //unloads the library: after the items, which hold library memory
+end;
+
+procedure TOPCUADriver.DeviceAccessChanged(Allowed:Boolean);
+begin
+  LockDriverIO;
+  try
+    if Allowed then
+      FNextConnect := 0  //the master connects at once, not after the reconnect interval
+    else if FClient.Handle<>nil then
+      DropConnection(ioGatewayUnavailable);
+  finally
+    UnlockDriverIO;
+  end;
+end;
+
+function TOPCUADriver.LocalDeviceConnected:Boolean;
+begin
+  //the flag the scan thread keeps: asking the library is not safe off the driver's locks
+  Result := FWasConnected;
 end;
 
 function TOPCUADriver.NeedsExternalPort:Boolean;

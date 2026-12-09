@@ -164,8 +164,8 @@ type
     //: @exclude
     destructor  Destroy; override;
 
-    //: @seealso TCommPortDriver.ReallyActive
-    function ReallyActive: Boolean; override;
+    //: @seealso TCommPortDriver.LocalReallyActive
+    function LocalReallyActive: Boolean; override;
 
     //: @seealso TCommPortDriver.WaitForData
     function WaitForData(TimeoutMs:LongInt):Boolean; override;
@@ -490,7 +490,7 @@ begin
   Result := socket_wait_readable(s, TimeoutMs)<>0;
 end;
 
-function TTCP_UDPPort.ReallyActive: Boolean;
+function TTCP_UDPPort.LocalReallyActive: Boolean;
 var
   x:Tsocket;
 begin
@@ -509,11 +509,13 @@ begin
   {$ELSE}
   Result:=x<>INVALID_SOCKET;
   {$ENDIF}
+  //redundancy standby: the socket is closed by the connection thread, maybe not yet
+  Result:=Result and not RedundancyStandby;
 end;
 
 procedure TTCP_UDPPort.RenewHandle;
 begin
-  if ReallyActive then begin
+  if LocalReallyActive then begin
     FConnectThread.Disconnect;
     FConnectThread.Connect;
   end;
@@ -574,7 +576,7 @@ end;
 
 procedure TTCP_UDPPort.CheckSocket(var Ok:Boolean);
 begin
-  Ok:=ReallyActive;
+  Ok:=LocalReallyActive;
 end;
 
 procedure TTCP_UDPPort.SetHostname(target:Ansistring);

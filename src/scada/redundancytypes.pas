@@ -300,6 +300,7 @@ const
   rmsgSubscribeError = 13; //u32 sub id, u8 result, str reason
   rmsgChallenge      = 14; //master -> follower, first frame: u16 version, str nonce
   rmsgHandover       = 15; //master -> follower: u8 1 = you are the one taking over
+  rmsgDeviceState    = 16; //master -> follower: u8 1 = the master is connected to the device
 
   //Hello flags
   rhfPreferMaster    = 1;

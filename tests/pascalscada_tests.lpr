@@ -39,6 +39,7 @@ uses
   ut.protocoldriver,
   ut.redundancy,
   ut.redundancylocal,
+  ut.redundancyport,
   ut.plcstring,
   ut.messagespool,
   ut.plcmemorymanager2,
