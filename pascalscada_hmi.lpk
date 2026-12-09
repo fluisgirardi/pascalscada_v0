@@ -29,7 +29,7 @@
 Built on top of LCL controls, added SCADA features like Tag link and security"/>
     <License Value="LGPL v2.1 with linking exception"/>
     <Version Minor="8" Release="1"/>
-    <Files Count="65">
+    <Files Count="68">
       <Item1>
         <Filename Value="src/hmi/basicusermanagement.pas"/>
         <UnitName Value="BasicUserManagement"/>
@@ -292,9 +292,21 @@ Built on top of LCL controls, added SCADA features like Tag link and security"/>
         <Filename Value="src/hmi/hmirecipeactions.pas"/>
         <UnitName Value="HMIRecipeActions"/>
       </Item65>
+      <Item66>
+        <Filename Value="src/hmi/hmitagarchive.pas"/>
+        <UnitName Value="hmitagarchive"/>
+      </Item66>
+      <Item67>
+        <Filename Value="src/hmi/hmitrendconfigdlg.pas"/>
+        <UnitName Value="hmitrendconfigdlg"/>
+      </Item67>
+      <Item68>
+        <Filename Value="src/hmi/hmitrendviewer.pas"/>
+        <UnitName Value="hmitrendviewer"/>
+      </Item68>
     </Files>
     <CompatibilityMode Value="True"/>
-    <RequiredPkgs Count="8">
+    <RequiredPkgs Count="10">
       <Item1>
         <PackageName Value="pascalscada_db"/>
         <MinVersion Minor="8" Release="1" Valid="True"/>
@@ -331,6 +343,12 @@ Built on top of LCL controls, added SCADA features like Tag link and security"/>
       <Item8>
         <PackageName Value="LCL"/>
       </Item8>
+      <Item9>
+        <PackageName Value="SQLDBLaz"/>
+      </Item9>
+      <Item10>
+        <PackageName Value="DateTimeCtrls"/>
+      </Item10>
     </RequiredPkgs>
     <UsageOptions>
       <UnitPath Value="$(PkgOutDir)"/>
