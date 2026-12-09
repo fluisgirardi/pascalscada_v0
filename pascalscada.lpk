@@ -31,7 +31,7 @@
     <Description Value="PascalSCADA main components"/>
     <License Value="LGPL v2.1 with linking exception"/>
     <Version Minor="8" Release="1"/>
-    <Files Count="121">
+    <Files Count="124">
       <Item1>
         <Filename Value="src\scada\MelsecDriver.pas"/>
         <UnitName Value="MelsecDriver"/>
@@ -516,6 +516,18 @@
         <Filename Value="src\scada\XinJEModbusRTU.pas"/>
         <UnitName Value="XinJEModbusRTU"/>
       </Item121>
+      <Item122>
+        <Filename Value="src\scada\redundancytypes.pas"/>
+        <UnitName Value="redundancytypes"/>
+      </Item122>
+      <Item123>
+        <Filename Value="src\scada\redundancymemtransport.pas"/>
+        <UnitName Value="redundancymemtransport"/>
+      </Item123>
+      <Item124>
+        <Filename Value="src\scada\redundancyagent.pas"/>
+        <UnitName Value="redundancyagent"/>
+      </Item124>
     </Files>
     <CompatibilityMode Value="True"/>
     <RequiredPkgs Count="3">

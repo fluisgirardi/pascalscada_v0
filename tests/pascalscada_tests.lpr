@@ -35,6 +35,7 @@ uses
   ut.s7plustypeinfo,
   ut.s7family,
   ut.protocoldriver,
+  ut.redundancy,
   ut.plcstring,
   ut.messagespool,
   ut.plcmemorymanager2,

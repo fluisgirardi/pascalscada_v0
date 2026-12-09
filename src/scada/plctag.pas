@@ -758,6 +758,8 @@ type
   TTagMananger=class
   private
     ftags:TManagedTags;
+    //tags may come and go off the main thread (the shadow tags of the redundancy master)
+    FLock:TRTLCriticalSection;
   public
     constructor Create;
     destructor Destroy; override;
@@ -2205,6 +2207,7 @@ end;
 
 constructor TTagMananger.Create;
 begin
+  InitCriticalSection(FLock);
   SetLength(ftags,0);
 end;
 
@@ -2212,12 +2215,15 @@ destructor TTagMananger.Destroy;
 begin
   if Length(ftags)>0 then
     Raise Exception.Create(SCannotDestroyBecauseTagsStillManaged);
+  DoneCriticalSection(FLock);
 end;
 
 procedure  TTagMananger.AddTag(Tag:TPLCTag);
 var
   c,h:LongInt;
 begin
+  EnterCriticalSection(FLock);
+  try
   for c:=0 to High(ftags) do begin
     if ftags[c]=Tag then exit;
     if (ftags[c]<>Tag) and (ftags[c].TagGUID=tag.TagGUID) then begin
@@ -2230,6 +2236,9 @@ begin
   h:=Length(ftags);
   SetLength(ftags,h+1);
   ftags[h]:=Tag;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 procedure  TTagMananger.RemoveTag(Tag:TPLCTag);
@@ -2237,6 +2246,8 @@ var
   c,h:LongInt;
   found:Boolean;
 begin
+  EnterCriticalSection(FLock);
+  try
   found:=false;
   for c:=0 to High(ftags) do
     if ftags[c]=Tag then begin
@@ -2252,6 +2263,9 @@ begin
     // The old code used h-1 and silently dropped one extra LIVE tag on
     // every removal, corrupting the manager (found 2026-11-27).
     SetLength(ftags,h);
+  end;
+  finally
+    LeaveCriticalSection(FLock);
   end;
 end;
 

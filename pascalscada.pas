@@ -37,7 +37,8 @@ uses
   H5UTagDriver, H5UTagTCP, S7PlusAlarms, S7PlusAlarmTracker, S7PlusBasket, 
   S7PlusBlockHash, S7PlusReturnValue, OPCUAValues, OPCUAClient, OPCUADriver, 
   opcuaserver, MQTTProtocol, MQTTClient, MQTTDriver, CodesysDriver, 
-  CodesysSymbolClient, XinJEModbusRTU, LazarusPackageIntf;
+  CodesysSymbolClient, XinJEModbusRTU, redundancytypes, 
+  redundancymemtransport, redundancyagent, LazarusPackageIntf;
 
 implementation
 

@@ -30,7 +30,7 @@
         <PackageName Value="pascalscada"/>
       </Item1>
     </RequiredPackages>
-    <Units Count="64">
+    <Units Count="65">
       <Unit0>
         <Filename Value="pascalscada_tests.lpr"/>
         <IsPartOfProject Value="True"/>
@@ -297,6 +297,11 @@
         <IsPartOfProject Value="True"/>
         <UnitName Value="ut.opcuaserver"/>
       </Unit63>
+      <Unit64>
+        <Filename Value="ut.redundancy.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="ut.redundancy"/>
+      </Unit64>
     </Units>
   </ProjectOptions>
   <CompilerOptions>
