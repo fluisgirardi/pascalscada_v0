@@ -1350,7 +1350,10 @@ begin
     minUpd:=High(LongInt);
     for i:=0 to n-1 do begin
       recs[i]:=list[i].Rec;
-      if (recs[i].UpdateTime>0) and (recs[i].UpdateTime<minUpd) then
+      //on change (0): the device tells each change, the followers want them as quickly
+      if recs[i].UpdateTime=0 then begin
+        if 50<minUpd then minUpd:=50;
+      end else if recs[i].UpdateTime<minUpd then
         minUpd:=recs[i].UpdateTime;
     end;
     minUpd:=minUpd div 2;
