@@ -91,6 +91,7 @@ type
     procedure TearDown; override;
   published
     procedure ATagIsRegisteredWithTheDriverByItsPath;
+    procedure TwoTagsOfOnePathKeepItWhenEitherGoes;
     procedure AValueBecomesTheDataAndStampsTheEntry;
     procedure AnErrorMarksTheTagAsFailed;
     procedure AnErrorOutweighsAValueOfTheSameTagInOneNotification;
@@ -390,6 +391,28 @@ procedure TTestS7PlusOnChange.ATagIsRegisteredWithTheDriverByItsPath;
 begin
   NewTag('DB4.Var1', 0);
   AssertTrue('attached', FDriver.Attach('DB4.Var1', 1));
+end;
+
+//one entry serves every tag of a path: the one that stays must keep it (a redundancy
+//master scans a second tag of the address for its followers; when the last follower
+//left, the form of the master stopped)
+procedure TTestS7PlusOnChange.TwoTagsOfOnePathKeepItWhenEitherGoes;
+var
+  R:TScanReadRec;
+begin
+  NewTag('DB4.Var1', 0);
+  NewTag('DB4.Var1', 0);
+  FreeAndNil(FTags[1]);
+  AssertTrue('the second went, the first still reads it', FDriver.Attach('DB4.Var1', 1));
+  NewTag('DB4.Var1', 0);
+  FreeAndNil(FTags[0]);
+  AssertTrue('the first went, the third still reads it', FDriver.Attach('DB4.Var1', 1));
+  Notify([Value(1, '2A')], [], 1000);
+  R := FDriver.ValueOf('DB4.Var1');
+  AssertEquals('and gets its values', Ord(ioOk), Ord(R.LastQueryResult));
+  AssertEquals('the value', $2A, Trunc(R.Values[0]));
+  FreeAndNil(FTags[2]);
+  AssertFalse('the last went, the path is gone', FDriver.Attach('DB4.Var1', 1));
 end;
 
 procedure TTestS7PlusOnChange.AValueBecomesTheDataAndStampsTheEntry;

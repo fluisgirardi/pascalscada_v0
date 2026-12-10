@@ -1553,10 +1553,21 @@ end;
 
 procedure TS7CommPlusDriver.DoDelTag(TagObj:TTag);
 var
-  Path:AnsiString;
+  Path, Other:AnsiString;
   Idx, i:Integer;
 begin
   if TagPathOf(TagObj, Path) and FindScanEntry(Path, Idx) then begin
+    //one entry serves every tag of the same address (DoAddTag adds it once): while
+    //another tag still reads it, the entry stays (e.g. the tag of a form and the one a
+    //redundancy master scans for its followers - a follower leaving stopped the form)
+    for i:=0 to TagCount-1 do
+      if (Tag[i]<>TagObj) and TagPathOf(Tag[i], Other) and (Other=Path) then begin
+        if FScanList[Idx].TagObj=TagObj then
+          FScanList[Idx].TagObj := Tag[i];
+        inherited DoDelTag(TagObj);
+        exit;
+      end;
+
     //Entries deriving their value from this one (see TryDeduplicateEntry) can't keep
     //pointing at it once it's gone - force them back through resolve+dedup on the next
     //tick, where they'll either find a different container or become independent reads.
