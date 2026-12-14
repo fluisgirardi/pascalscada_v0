@@ -469,8 +469,9 @@ var
   a:in_addr;
   e:THostEntry;
 begin
-  if TryStrToNetAddr(Host, a) then begin
-    Addr:=a.s_addr;
+  { TryStrToHostAddr, not TryStrToNetAddr: the latter is not in FPC 3.2.2 }
+  if TryStrToHostAddr(Host, a) then begin
+    Addr:=htonl(a.s_addr);
     exit(true);
   end;
   Result:=ResolveHostByName(Host, e);
