@@ -22,9 +22,27 @@ unit PLCTag;
 interface
 
 uses
-  SysUtils, Classes, Tag, ProtocolDriver, ProtocolTypes, Math;
+  SysUtils, Classes, Tag, ProtocolDriver, ProtocolTypes, Math, pscadalog;
 
 type
+
+  TPLCTag = class;
+
+  {$IFDEF PORTUGUES}
+  {:
+  Resultado de um comando de um tag (leitura ou escrita), com o id da
+  requisicao que o driver devolveu (ScanWrite/ScanRead). Chamado na thread
+  principal, antes de o tag aplicar os valores.
+  }
+  {$ELSE}
+  {:
+  Result of a command of a tag (read or write), with the id of the request the
+  driver returned (ScanWrite/ScanRead). Called in the main thread, before the
+  tag applies the values.
+  }
+  {$ENDIF}
+  TTagCommandResultEvent = procedure(Sender:TPLCTag; TagCommand:TTagCommand; ReqID:LongWord;
+                                     LastResult:TProtocolIOResult) of object;
 
   {$IFDEF PORTUGUES}
   {:
@@ -45,6 +63,9 @@ type
     FTotalTime, FReadCount:Int64;
     FFirtsRead:Boolean;
     FProtocoloOnLoading:TProtocolDriver;
+    //read state last posted to the log: 0 none yet, 1 ok, 2 failing
+    FLogReadState:Byte;
+    FCommandResultHandlers:array of TTagCommandResultEvent;
     function GetLastScanReadReqID: Int64;
     function GetLastScanWriteReqID: Int64;
     procedure RebuildTagGUID;
@@ -87,14 +108,14 @@ type
     {$ELSE}
     //: Date/time of the last scan read request of tag.
     {$ENDIF}
-    PLastScanTimeStamp:TDateTime;
+    PLastScanTimeStamp:QWord;
 
     {$IFDEF PORTUGUES}
-    //: Data/Hora da última atualização do valor do tag.
+    //: Clock monotonico da última atualização do valor do tag.
     {$ELSE}
-    //: Date/time of the last update of the tag value.
+    //: Monotonic clock of the last update of the tag value.
     {$ENDIF}
-    PValueTimeStamp:TDateTime;
+    PClockMonotonicTimeStamp:QWord;
 
     {$IFDEF PORTUGUES}
     //: Armazena o resultado da última leitura @bold(sincrona) realizada pelo tag.
@@ -435,7 +456,24 @@ type
     {$ELSE}
     //: Procedure called by the protocol driver to update tag values.
     {$ENDIF}
-    procedure TagCommandCallBack(const ReqID:LongWord; Values:TArrayOfDouble; ValuesTimeStamp:TDateTime; TagCommand:TTagCommand; LastResult:TProtocolIOResult; Offset:LongInt); virtual;
+    procedure TagCommandCallBack(const ReqID:LongWord; Values:TArrayOfDouble; ValuesTimeStamp:QWord; TagCommand:TTagCommand; LastResult:TProtocolIOResult; Offset:LongInt); virtual;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Publica o resultado de um comando do tag: escritas sempre (llDebug, ou
+    llWarning na falha), leituras em llTrace e, quando a leitura passa a falhar
+    ou volta, uma vez so' (llWarning / llInfo); antes, avisa os handlers de
+    AddCommandResultHandler. Chamado por TagCommandCallBack.
+    }
+    {$ELSE}
+    {:
+    Posts the result of a tag command: writes always (llDebug, or llWarning on
+    failure), reads at llTrace and, when reading starts failing or comes back,
+    once (llWarning / llInfo); before that it tells the handlers of
+    AddCommandResultHandler. Called by TagCommandCallBack.
+    }
+    {$ENDIF}
+    procedure LogCommandResult(ReqID:LongWord; TagCommand:TTagCommand; LastResult:TProtocolIOResult);
 
     {$IFDEF PORTUGUES}
     {:
@@ -506,7 +544,7 @@ type
     //: @exclude
     procedure Loaded; override;
 
-    function GetLastUpdateTimestamp:TDateTime; virtual;
+    function GetLastUpdateTimestamp:QWord; virtual;
 
     //: @seealso(TTag.AutoRead)
     property AutoRead write SetAutoRead default true;
@@ -565,7 +603,7 @@ type
     {$ELSE}
     //: Date/time of the last update of the tag value.
     {$ENDIF}
-    property ValueTimestamp:TDateTime read PValueTimeStamp;
+    property ClockMonotonicTimeStamp:QWord read PClockMonotonicTimeStamp;
 
     {$IFDEF PORTUGUES}
     //: Caso @true, a escrita de valoes do tag vai ser @bold(sincrona).
@@ -630,6 +668,13 @@ type
     {$ENDIF}
     property LastScanWriteReqID:Int64 read GetLastScanWriteReqID;
   public
+    {$IFDEF PORTUGUES}
+    //: Passa a receber o resultado de cada comando do tag (veja TTagCommandResultEvent).
+    {$ELSE}
+    //: Starts getting the result of each command of the tag (see TTagCommandResultEvent).
+    {$ENDIF}
+    procedure AddCommandResultHandler(Handler:TTagCommandResultEvent);
+    procedure RemoveCommandResultHandler(Handler:TTagCommandResultEvent);
     //: @exclude
     constructor Create(AOwner:TComponent); override;
     //: @exclude
@@ -706,13 +751,15 @@ type
     @seealso(TProtocolIOResult)
     }
     {$ENDIF}
-    property LastASyncWriteStatus:TProtocolIOResult Read PLastASyncWriteCmdResult;
+    property LastASyncWriteStatus:TProtocolIOResult Read GetLastASyncWriteStatus;
   end;
 
   TManagedTags = array of TPLCTag;
   TTagMananger=class
   private
     ftags:TManagedTags;
+    //tags may come and go off the main thread (the shadow tags of the redundancy master)
+    FLock:TRTLCriticalSection;
   public
     constructor Create;
     destructor Destroy; override;
@@ -724,12 +771,12 @@ type
 
 implementation
 
-uses hsutils, hsstrings, dateutils, crossdatetime;
+uses hsutils, hsstrings, dateutils;
 
 constructor TPLCTag.Create(AOwner:TComponent);
 begin
   inherited Create(AOwner);
-  PValueTimeStamp:=CrossNow;
+  PClockMonotonicTimeStamp:=GetTickCount64;
   PAutoRead:=true;
   PAutoWrite:=true;
   PValidTag:=false;
@@ -816,27 +863,106 @@ begin
     GetNewProtocolTagSize;
 
     if Self.PAutoRead then
-      P.AddTag(self);
+      try
+        P.AddTag(self);
+      except
+        //o driver recusou o tag (um driver que so' aceita numeros recebendo
+        //um texto, por exemplo): o tag nao pode ficar apontando para ele, ou
+        //o proprio Destroy tentaria se descadastrar e levantaria de novo.
+        //the driver refused the tag (a numbers-only driver given a string,
+        //for instance): the tag must not keep pointing at it, or its own
+        //Destroy would try to unregister and raise again.
+        PProtocolDriver := nil;
+        raise;
+      end;
+  end;
+end;
+
+procedure TPLCTag.AddCommandResultHandler(Handler:TTagCommandResultEvent);
+var
+  i:Integer;
+begin
+  for i:=0 to High(FCommandResultHandlers) do
+    if (TMethod(FCommandResultHandlers[i]).Code=TMethod(Handler).Code) and
+       (TMethod(FCommandResultHandlers[i]).Data=TMethod(Handler).Data) then
+      exit;
+  SetLength(FCommandResultHandlers, Length(FCommandResultHandlers)+1);
+  FCommandResultHandlers[High(FCommandResultHandlers)] := Handler;
+end;
+
+procedure TPLCTag.RemoveCommandResultHandler(Handler:TTagCommandResultEvent);
+var
+  i, j:Integer;
+begin
+  for i:=High(FCommandResultHandlers) downto 0 do
+    if (TMethod(FCommandResultHandlers[i]).Code=TMethod(Handler).Code) and
+       (TMethod(FCommandResultHandlers[i]).Data=TMethod(Handler).Data) then begin
+      for j:=i to High(FCommandResultHandlers)-1 do
+        FCommandResultHandlers[j] := FCommandResultHandlers[j+1];
+      SetLength(FCommandResultHandlers, Length(FCommandResultHandlers)-1);
+    end;
+end;
+
+procedure TPLCTag.LogCommandResult(ReqID:LongWord; TagCommand:TTagCommand; LastResult:TProtocolIOResult);
+const
+  Kind:array[TTagCommand] of String = ('scan', 'scan', 'sync', 'sync', 'internal', 'single scan');
+var
+  handlers:array of TTagCommandResultEvent;
+  i:Integer;
+begin
+  //the handlers may remove themselves while called: a copy is walked
+  if Length(FCommandResultHandlers)>0 then begin
+    handlers := Copy(FCommandResultHandlers);
+    for i:=0 to High(handlers) do
+      handlers[i](Self, TagCommand, ReqID, LastResult);
+  end;
+  //a tag without driver is not a failure
+  if LastResult in [ioNone, ioNullDriver] then exit;
+  case TagCommand of
+    tcScanWrite, tcWrite:
+      if LastResult=ioOk then begin
+        if PSLogWants(lcTag, llDebug) then
+          PSLog(Self, lcTag, llDebug, Kind[TagCommand]+' write ok');
+      end else
+        if PSLogWants(lcTag, llWarning) then
+          PSLog(Self, lcTag, llWarning, Kind[TagCommand]+' write failed: '+LastResult.ToString);
+
+    tcScanRead, tcSingleScanRead, tcRead: begin
+      if PSLogWants(lcTag, llTrace) then
+        PSLog(Self, lcTag, llTrace, Kind[TagCommand]+' read '+LastResult.ToString);
+      //only the transitions: a PLC that is down would repeat it on every scan
+      if LastResult=ioOk then begin
+        if FLogReadState=2 then
+          PSLog(Self, lcTag, llInfo, 'reading again');
+        FLogReadState := 1;
+      end else begin
+        if FLogReadState<>2 then
+          PSLog(Self, lcTag, llWarning, 'read failed: '+LastResult.ToString);
+        FLogReadState := 2;
+      end;
+    end;
   end;
 end;
 
 procedure TPLCTag.TagCommandCallBack(const ReqID: LongWord;
-  Values: TArrayOfDouble; ValuesTimeStamp: TDateTime; TagCommand: TTagCommand;
+  Values: TArrayOfDouble; ValuesTimeStamp: QWord; TagCommand: TTagCommand;
   LastResult: TProtocolIOResult; Offset: LongInt);
 var
   c, poffset:LongInt;
 begin
-  if (not FFirtsRead) and (TagCommand =tcScanRead) and (LastResult=ioOk) and (ValuesTimeStamp<>PValueTimeStamp) then begin
-    inc(FTotalTime, MilliSecondsBetween(ValuesTimeStamp,PValueTimeStamp));
+  LogCommandResult(ReqID, TagCommand, LastResult);
+
+  if (not FFirtsRead) and (TagCommand =tcScanRead) and (LastResult=ioOk) and (ValuesTimeStamp<>PClockMonotonicTimeStamp) then begin
+    inc(FTotalTime, (ValuesTimeStamp - PClockMonotonicTimeStamp));
     inc(FReadCount);
   end;
 
   case TagCommand of
     tcScanRead:                    
-      PLastScanTimeStamp:=CrossNow;
+      PLastScanTimeStamp:=GetTickCount64;
 
     tcSingleScanRead: begin
-      PLastScanTimeStamp:=CrossNow;
+      PLastScanTimeStamp:=GetTickCount64;
       FLastScanReadReqID:=ReqID;
     end;
 
@@ -868,7 +994,7 @@ begin
 
   if (PProtocolDriver<>nil) then begin
     if v then begin
-      PLastScanTimeStamp:=CrossNow;
+      PLastScanTimeStamp:=GetTickCount64;
       PProtocolDriver.AddTag(self)
     end else
       PProtocolDriver.RemoveTag(self);
@@ -1163,9 +1289,9 @@ begin
     AddTag(Self);
 end;
 
-function TPLCTag.GetLastUpdateTimestamp: TDateTime;
+function TPLCTag.GetLastUpdateTimestamp: QWord;
 begin
-  Result:=PValueTimeStamp;
+  Result:=PClockMonotonicTimeStamp;
 end;
 
 procedure TPLCTag.SetGUID(v:AnsiString);
@@ -1184,7 +1310,16 @@ begin
   FTagType:=newType;
 
   if [csReading,csLoading]*ComponentState=[] then begin
-    UpdateTagSizeOnProtocol;
+    //pergunta de novo ao driver: num driver cujo tamanho de palavra depende do
+    //TagType (OPC UA, que entrega o valor ja convertido) o tamanho antigo deixaria
+    //o tag com o numero errado de valores. Os outros drivers respondem o mesmo.
+    //asks the driver again: on a driver whose word size depends on the TagType
+    //(OPC UA, which hands the value already converted) the old size would leave the
+    //tag with the wrong number of values. The other drivers answer the same.
+    if PProtocolDriver<>nil then
+      GetNewProtocolTagSize
+    else
+      UpdateTagSizeOnProtocol;
     RebuildValues;
   end;
 
@@ -1261,7 +1396,7 @@ end;
 
 procedure TPLCTag.RebuildValues;
 begin
-  TagCommandCallBack(0, FRawProtocolValues,ValueTimestamp,tcInternalUpdate,ioOk,0);
+  TagCommandCallBack(0, FRawProtocolValues,ClockMonotonicTimeStamp,tcInternalUpdate,ioOk,0);
 end;
 
 function TPLCTag.PLCValuesToTagValues(Values:TArrayOfDouble; Offset:Cardinal):TArrayOfDouble;
@@ -1306,18 +1441,27 @@ begin
   pttSize := ProtocolTagTypeSizeInBits[FProtocolTagType];
   ttSize  := TagSizeInBits(FTagType,pttSize);
   resIdx  := 0;
-  //if (FTagType=pttDefault) OR
-  //   ((FProtocolTagType=ptByte) AND (FTagType=pttByte)) OR
-  //   ((FProtocolTagType=ptShortInt) AND (FTagType=pttShortInt)) OR
-  //   ((FProtocolTagType=ptWord) AND (FTagType=pttWord)) OR
-  //   ((FProtocolTagType=ptSmallInt) AND (FTagType=pttSmallInt)) OR
-  //   ((FProtocolTagType=ptDWord) AND (FTagType=pttDWord)) OR
-  //   ((FProtocolTagType=ptLongInt) AND (FTagType=pttLongInt)) OR
-  //   ((FProtocolTagType=ptFloat) AND (FTagType=pttFloat)) Or
-  //   ((FProtocolTagType=ptInt64) AND (FTagType=pttInt64)) Or
-  //   ((FProtocolTagType=ptQWord) AND (FTagType=pttQWord)) Or
-  //   ((FProtocolTagType=ptDouble) AND (FTagType=pttDouble))
-  if (pttSize=ttSize) or (FProtocolTagType=ptUnknown) then begin
+  //alinhado com a condicao de atalho de TagValuesToPLCValues: antes este
+  //bloco era pulado sempre que os tamanhos em bits batiam, ignorando
+  //SwapBytes/SwapWords/SwapDWords em pares de tipo diferentes mas do mesmo
+  //tamanho (ex.: ptDWord+pttFloat) - assimetria com a escrita, que so pula
+  //a conversao quando o par de tipos e exatamente igual.
+  //aligned with TagValuesToPLCValues' shortcut condition: this block used to
+  //be skipped whenever bit sizes matched, silently ignoring
+  //SwapBytes/SwapWords/SwapDWords on same-size but different type pairs
+  //(e.g. ptDWord+pttFloat) - an asymmetry with the write path, which only
+  //skips the conversion when the type pair is exactly equal.
+  if (FProtocolTagType=ptUnknown) or
+     (FTagType=pttDefault) OR
+     ((FProtocolTagType=ptByte) AND (FTagType=pttByte)) OR
+     ((FProtocolTagType=ptShortInt) AND (FTagType=pttShortInt)) OR
+     ((FProtocolTagType=ptWord) AND (FTagType=pttWord)) OR
+     ((FProtocolTagType=ptSmallInt) AND (FTagType=pttSmallInt)) OR
+     ((FProtocolTagType=ptDWord) AND (FTagType=pttDWord)) OR
+     ((FProtocolTagType=ptLongInt) AND (FTagType=pttLongInt)) OR
+     ((FProtocolTagType=ptFloat) AND (FTagType=pttFloat)) OR
+     ((FProtocolTagType=ptDouble) AND (FTagType=pttDouble))
+  then begin
     Result:=Values;
     exit;
   end;
@@ -1339,269 +1483,272 @@ begin
   end;
 
   GetMem(PtrByte, AreaSize);
-  FillByte(PtrByte^,AreaSize,0);
-  ResetPointers;
+  try
+    FillByte(PtrByte^,AreaSize,0);
+    ResetPointers;
 
-  //move os dados para area de trabalho.
-  //move data to work memory.
-  valueidx:=0;
-  case FProtocolTagType of
-    ptBit:
-       while valueidx<Length(Values) do begin
-         if Values[valueidx]<>0 then
-           PtrByteWalker^:=PtrByteWalker^ + (power(2,valueidx mod 8) AND $FF);
+    //move os dados para area de trabalho.
+    //move data to work memory.
+    valueidx:=0;
+    case FProtocolTagType of
+      ptBit:
+         while valueidx<Length(Values) do begin
+           if Values[valueidx]<>0 then
+             PtrByteWalker^:=PtrByteWalker^ + (power(2,valueidx mod 8) AND $FF);
 
-         inc(valueidx);
-         if (valueidx mod 8)=0 then
-           inc(PtrByteWalker);
-       end;
-    ptByte, ptShortInt:
-       while valueidx<Length(Values) do begin
-         PtrByteWalker^:=trunc(Values[valueidx]) AND $FF;
-         inc(valueidx);
-         Inc(PtrByteWalker);
-       end;
-    ptWord, ptSmallInt:
-       while valueidx<Length(Values) do begin
-         PtrWordWalker^:=trunc(Values[valueidx]) AND $FFFF;
-         inc(valueidx);
-         Inc(PtrWordWalker);
-       end;
-    ptDWord, ptLongInt, ptFloat:
-       while valueidx<Length(Values) do begin
-         if FProtocolTagType=ptFloat then
-           PSingle(PtrDWordWalker)^:=Values[valueidx]
-         else
-           PtrDWordWalker^:=trunc(Values[valueidx]) AND $FFFFFFFF;
+           inc(valueidx);
+           if (valueidx mod 8)=0 then
+             inc(PtrByteWalker);
+         end;
+      ptByte, ptShortInt:
+         while valueidx<Length(Values) do begin
+           PtrByteWalker^:=trunc(Values[valueidx]) AND $FF;
+           inc(valueidx);
+           Inc(PtrByteWalker);
+         end;
+      ptWord, ptSmallInt:
+         while valueidx<Length(Values) do begin
+           PtrWordWalker^:=trunc(Values[valueidx]) AND $FFFF;
+           inc(valueidx);
+           Inc(PtrWordWalker);
+         end;
+      ptDWord, ptLongInt, ptFloat:
+         while valueidx<Length(Values) do begin
+           if FProtocolTagType=ptFloat then
+             PSingle(PtrDWordWalker)^:=Values[valueidx]
+           else
+             PtrDWordWalker^:=trunc(Values[valueidx]) AND $FFFFFFFF;
 
-         inc(valueidx);
-         Inc(PtrDWordWalker);
-       end;
-    ptQWord, ptInt64, ptDouble:
-      while valueidx<Length(Values) do begin
-        if FProtocolTagType=ptDouble then
-          PDouble(PtrQWordWalker)^:=Values[valueidx]
-        else
-          PtrQWordWalker^:=Trunc(Values[valueidx]);
+           inc(valueidx);
+           Inc(PtrDWordWalker);
+         end;
+      ptQWord, ptInt64, ptDouble:
+        while valueidx<Length(Values) do begin
+          if FProtocolTagType=ptDouble then
+            PDouble(PtrQWordWalker)^:=Values[valueidx]
+          else
+            PtrQWordWalker^:=Trunc(Values[valueidx]);
 
-        inc(valueidx);
-        Inc(PtrQWordWalker);
-      end;
-  end;
-
-  ResetPointers;
-  AreaIdx:=0;
-
-  //faz as inversoes caso necessário e move os dados para o resultado
-  //swap bytes and words (if necessary)
-  case FTagType of
-    pttShortInt, pttByte: begin
-      inc(PtrByteWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
-      inc(AreaIdx,(((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize));
-      while AreaIdx<AreaSize do begin
-        if FTagType=pttShortInt then
-          AddToResult(PShortInt(PtrByteWalker)^, Result)
-        else
-          AddToResult(PtrByteWalker^, Result);
-        inc(AreaIdx);
-        inc(PtrByteWalker);
-      end;
+          inc(valueidx);
+          Inc(PtrQWordWalker);
+        end;
     end;
-    pttSmallInt, pttWord: begin
-      inc(PtrWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
-      inc(AreaIdx,(((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize)*2);
-      while AreaIdx<AreaSize do begin
-        if FSwapBytes then begin
-          PtrByte1:=PByte(PtrWordWalker);
-          PtrByte2:=PtrByte1;
-          inc(PtrByte2);
-          ByteAux:=PtrByte1^;
-          PtrByte1^:=PtrByte2^;
-          PtrByte2^:=ByteAux;
-        end;
-        if FTagType=pttSmallInt then
-          AddToResult(PSmallInt(PtrWordWalker)^, Result)
-        else
-          AddToResult(PtrWordWalker^, Result);
 
-        inc(AreaIdx, 2);
-        inc(PtrWordWalker);
+    ResetPointers;
+    AreaIdx:=0;
+
+    //faz as inversoes caso necessário e move os dados para o resultado
+    //swap bytes and words (if necessary)
+    case FTagType of
+      pttShortInt, pttByte: begin
+        inc(PtrByteWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
+        inc(AreaIdx,(((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize));
+        while AreaIdx<AreaSize do begin
+          if FTagType=pttShortInt then
+            AddToResult(PShortInt(PtrByteWalker)^, Result)
+          else
+            AddToResult(PtrByteWalker^, Result);
+          inc(AreaIdx);
+          inc(PtrByteWalker);
+        end;
       end;
-    end;
-    pttLongInt,
-    pttDWord,
-    pttFloat: begin
-      inc(PtrDWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
-      inc(AreaIdx,       (((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize)*4);
-      while AreaIdx<AreaSize do begin
-
-        if FSwapWords or FSwapBytes then begin
-          PtrWord1:=PWord(PtrDWordWalker);
-          PtrWord2:=PtrWord1;
-          inc(PtrWord2);
-        end;
-
-        if FSwapWords then begin
-          WordAux:=PtrWord1^;
-          PtrWord1^:=PtrWord2^;
-          PtrWord2^:=WordAux;
-        end;
-
-        if FSwapBytes then begin
-          PtrByte1:=PByte(PtrWord1);
-          PtrByte2:=PtrByte1;
-          inc(PtrByte2);
-          ByteAux:=PtrByte1^;
-          PtrByte1^:=PtrByte2^;
-          PtrByte2^:=ByteAux;
-
-          PtrByte1:=PByte(PtrWord2);
-          PtrByte2:=PtrByte1;
-          inc(PtrByte2);
-          ByteAux:=PtrByte1^;
-          PtrByte1^:=PtrByte2^;
-          PtrByte2^:=ByteAux;
-        end;
-
-        case FTagType of
-          pttDWord:
-            AddToResult(PtrDWordWalker^, Result);
-          pttLongInt:
-            AddToResult(PLongInt(PtrDWordWalker)^, Result);
-          pttFloat: begin
-            if IsNan(PSingle(PtrDWordWalker)^) or IsInfinite(PSingle(PtrDWordWalker)^) then
-              SetExceptionMask([exInvalidOp, exDenormalized, {exZeroDivide,} exOverflow, exUnderflow, exPrecision]);
-
-            AddToResult(PSingle(PtrDWordWalker)^, Result);
+      pttSmallInt, pttWord: begin
+        inc(PtrWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
+        inc(AreaIdx,(((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize)*2);
+        while AreaIdx<AreaSize do begin
+          if FSwapBytes then begin
+            PtrByte1:=PByte(PtrWordWalker);
+            PtrByte2:=PtrByte1;
+            inc(PtrByte2);
+            ByteAux:=PtrByte1^;
+            PtrByte1^:=PtrByte2^;
+            PtrByte2^:=ByteAux;
           end;
+          if FTagType=pttSmallInt then
+            AddToResult(PSmallInt(PtrWordWalker)^, Result)
+          else
+            AddToResult(PtrWordWalker^, Result);
+
+          inc(AreaIdx, 2);
+          inc(PtrWordWalker);
         end;
-        inc(AreaIdx, 4);
-        inc(PtrDWordWalker);
       end;
-    end;
+      pttLongInt,
+      pttDWord,
+      pttFloat: begin
+        inc(PtrDWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
+        inc(AreaIdx,       (((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize)*4);
+        while AreaIdx<AreaSize do begin
 
-    pttInt64,
-    pttQWord,
-    pttDouble: begin
-      inc(PtrQWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
-      inc(AreaIdx,        (((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize)*8);
-      while AreaIdx<AreaSize do begin
-
-        if FSwapDWords then begin
-          //initialize Dword Pointers
-          PtrDWord1:=PDWord(PtrQWordWalker);
-          PtrDWord2:=PtrDWord1;
-          inc(PtrDWord2);
-
-          //swap dwords
-          DWordAux  :=PtrDWord1^;
-          PtrDWord1^:=PtrDWord2^;
-          PtrDWord2^:=DWordAux;
-        end;
-
-        if FSwapWords then begin
-          //initializes DWord Pointers
-          PtrDWord1:=PDWord(PtrQWordWalker);
-          PtrDWord2:=PtrDWord1;
-          inc(PtrDWord2);
-
-          //initializa first 2 word pointers
-          PtrWord1:=PWord(PtrDWord1);
-          PtrWord2:=PtrWord1;
-          inc(PtrWord2);
-
-          //swap words
-          WordAux:=PtrWord1^;
-          PtrWord1^:=PtrWord2^;
-          PtrWord2^:=WordAux;
-
-          //initializes next 2 word pointers
-          PtrWord1:=PWord(PtrDWord2);
-          PtrWord2:=PtrWord1;
-          inc(PtrWord2);
-
-          //swap words.
-          WordAux:=PtrWord1^;
-          PtrWord1^:=PtrWord2^;
-          PtrWord2^:=WordAux;
-        end;
-
-        if FSwapBytes then begin
-          //initializes DWord Pointers
-          PtrDWord1:=PDWord(PtrQWordWalker);
-          PtrDWord2:=PtrDWord1;
-          inc(PtrDWord2);
-
-          //initializes first 2 word pointers
-          PtrWord1:=PWord(PtrDWord1);
-          PtrWord2:=PtrWord1;
-          inc(PtrWord2);
-
-          //initialize bytes 1 and 2
-          PtrByte1:=PByte(PtrWord1);
-          PtrByte2:=PtrByte1;
-          inc(PtrByte2);
-
-          //swap bytes
-          ByteAux:=PtrByte1^;
-          PtrByte1^:=PtrByte2^;
-          PtrByte2^:=ByteAux;
-
-          //initialize bytes 3 and 4
-          PtrByte1:=PByte(PtrWord2);
-          PtrByte2:=PtrByte1;
-          inc(PtrByte2);
-
-          //swap bytes
-          ByteAux:=PtrByte1^;
-          PtrByte1^:=PtrByte2^;
-          PtrByte2^:=ByteAux;
-
-          //initializes next 2 word pointers
-          PtrWord1:=PWord(PtrDWord2);
-          PtrWord2:=PtrWord1;
-          inc(PtrWord2);
-
-          //initialize bytes 5 and 6
-          PtrByte1:=PByte(PtrWord1);
-          PtrByte2:=PtrByte1;
-          inc(PtrByte2);
-
-          //swap bytes
-          ByteAux:=PtrByte1^;
-          PtrByte1^:=PtrByte2^;
-          PtrByte2^:=ByteAux;
-
-          //initialize bytes 7 and 8
-          PtrByte1:=PByte(PtrWord2);
-          PtrByte2:=PtrByte1;
-          inc(PtrByte2);
-
-          //swap bytes
-          ByteAux:=PtrByte1^;
-          PtrByte1^:=PtrByte2^;
-          PtrByte2^:=ByteAux;
-        end;
-
-        case FTagType of
-          pttQWord:
-            AddToResult(PtrQWordWalker^, Result);
-          pttInt64:
-            AddToResult(PInt64(PtrQWordWalker)^, Result);
-          pttDouble: begin
-            if IsNan(PDouble(PtrQWordWalker)^) or IsInfinite(PDouble(PtrQWordWalker)^) then
-              SetExceptionMask([exInvalidOp, exDenormalized, {exZeroDivide,} exOverflow, exUnderflow, exPrecision]);
-
-            AddToResult(PDouble(PtrQWordWalker)^, Result);
+          if FSwapWords or FSwapBytes then begin
+            PtrWord1:=PWord(PtrDWordWalker);
+            PtrWord2:=PtrWord1;
+            inc(PtrWord2);
           end;
-        end;
 
-        inc(AreaIdx, 8);
-        inc(PtrQWordWalker);
+          if FSwapWords then begin
+            WordAux:=PtrWord1^;
+            PtrWord1^:=PtrWord2^;
+            PtrWord2^:=WordAux;
+          end;
+
+          if FSwapBytes then begin
+            PtrByte1:=PByte(PtrWord1);
+            PtrByte2:=PtrByte1;
+            inc(PtrByte2);
+            ByteAux:=PtrByte1^;
+            PtrByte1^:=PtrByte2^;
+            PtrByte2^:=ByteAux;
+
+            PtrByte1:=PByte(PtrWord2);
+            PtrByte2:=PtrByte1;
+            inc(PtrByte2);
+            ByteAux:=PtrByte1^;
+            PtrByte1^:=PtrByte2^;
+            PtrByte2^:=ByteAux;
+          end;
+
+          case FTagType of
+            pttDWord:
+              AddToResult(PtrDWordWalker^, Result);
+            pttLongInt:
+              AddToResult(PLongInt(PtrDWordWalker)^, Result);
+            pttFloat: begin
+              if IsNan(PSingle(PtrDWordWalker)^) or IsInfinite(PSingle(PtrDWordWalker)^) then
+                SetExceptionMask([exInvalidOp, exDenormalized, {exZeroDivide,} exOverflow, exUnderflow, exPrecision]);
+
+              AddToResult(PSingle(PtrDWordWalker)^, Result);
+            end;
+          end;
+          inc(AreaIdx, 4);
+          inc(PtrDWordWalker);
+        end;
+      end;
+
+      pttInt64,
+      pttQWord,
+      pttDouble: begin
+        inc(PtrQWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
+        inc(AreaIdx,        (((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize)*8);
+        while AreaIdx<AreaSize do begin
+
+          if FSwapDWords then begin
+            //initialize Dword Pointers
+            PtrDWord1:=PDWord(PtrQWordWalker);
+            PtrDWord2:=PtrDWord1;
+            inc(PtrDWord2);
+
+            //swap dwords
+            DWordAux  :=PtrDWord1^;
+            PtrDWord1^:=PtrDWord2^;
+            PtrDWord2^:=DWordAux;
+          end;
+
+          if FSwapWords then begin
+            //initializes DWord Pointers
+            PtrDWord1:=PDWord(PtrQWordWalker);
+            PtrDWord2:=PtrDWord1;
+            inc(PtrDWord2);
+
+            //initializa first 2 word pointers
+            PtrWord1:=PWord(PtrDWord1);
+            PtrWord2:=PtrWord1;
+            inc(PtrWord2);
+
+            //swap words
+            WordAux:=PtrWord1^;
+            PtrWord1^:=PtrWord2^;
+            PtrWord2^:=WordAux;
+
+            //initializes next 2 word pointers
+            PtrWord1:=PWord(PtrDWord2);
+            PtrWord2:=PtrWord1;
+            inc(PtrWord2);
+
+            //swap words.
+            WordAux:=PtrWord1^;
+            PtrWord1^:=PtrWord2^;
+            PtrWord2^:=WordAux;
+          end;
+
+          if FSwapBytes then begin
+            //initializes DWord Pointers
+            PtrDWord1:=PDWord(PtrQWordWalker);
+            PtrDWord2:=PtrDWord1;
+            inc(PtrDWord2);
+
+            //initializes first 2 word pointers
+            PtrWord1:=PWord(PtrDWord1);
+            PtrWord2:=PtrWord1;
+            inc(PtrWord2);
+
+            //initialize bytes 1 and 2
+            PtrByte1:=PByte(PtrWord1);
+            PtrByte2:=PtrByte1;
+            inc(PtrByte2);
+
+            //swap bytes
+            ByteAux:=PtrByte1^;
+            PtrByte1^:=PtrByte2^;
+            PtrByte2^:=ByteAux;
+
+            //initialize bytes 3 and 4
+            PtrByte1:=PByte(PtrWord2);
+            PtrByte2:=PtrByte1;
+            inc(PtrByte2);
+
+            //swap bytes
+            ByteAux:=PtrByte1^;
+            PtrByte1^:=PtrByte2^;
+            PtrByte2^:=ByteAux;
+
+            //initializes next 2 word pointers
+            PtrWord1:=PWord(PtrDWord2);
+            PtrWord2:=PtrWord1;
+            inc(PtrWord2);
+
+            //initialize bytes 5 and 6
+            PtrByte1:=PByte(PtrWord1);
+            PtrByte2:=PtrByte1;
+            inc(PtrByte2);
+
+            //swap bytes
+            ByteAux:=PtrByte1^;
+            PtrByte1^:=PtrByte2^;
+            PtrByte2^:=ByteAux;
+
+            //initialize bytes 7 and 8
+            PtrByte1:=PByte(PtrWord2);
+            PtrByte2:=PtrByte1;
+            inc(PtrByte2);
+
+            //swap bytes
+            ByteAux:=PtrByte1^;
+            PtrByte1^:=PtrByte2^;
+            PtrByte2^:=ByteAux;
+          end;
+
+          case FTagType of
+            pttQWord:
+              AddToResult(PtrQWordWalker^, Result);
+            pttInt64:
+              AddToResult(PInt64(PtrQWordWalker)^, Result);
+            pttDouble: begin
+              if IsNan(PDouble(PtrQWordWalker)^) or IsInfinite(PDouble(PtrQWordWalker)^) then
+                SetExceptionMask([exInvalidOp, exDenormalized, {exZeroDivide,} exOverflow, exUnderflow, exPrecision]);
+
+              AddToResult(PDouble(PtrQWordWalker)^, Result);
+            end;
+          end;
+
+          inc(AreaIdx, 8);
+          inc(PtrQWordWalker);
+        end;
       end;
     end;
+  finally
+    Freemem(PtrByte);
   end;
-  Freemem(PtrByte);
 end;
 
 function TPLCTag.TagValuesToPLCValues(Values:TArrayOfDouble; Offset:Cardinal):TArrayOfDouble;
@@ -1627,6 +1774,8 @@ var
 
   ProtocolOffSet, ProtocolSize, bit:LongInt;
 
+  resIdx:LongInt;
+
   procedure ResetPointers;
   begin
     PtrByteWalker :=PtrByte;
@@ -1635,13 +1784,18 @@ var
     PtrQWordWalker:=PQWord(PtrByte);
   end;
 
+  //cresce Result de forma amortizada (dobra a capacidade) em vez de dar
+  //SetLength a cada elemento, que forcava uma realocacao O(n) por chamada -
+  //igual ja era feito em PLCValuesToTagValues.
+  //grows Result with amortized capacity (doubling) instead of calling
+  //SetLength on every element, which forced an O(n) reallocation per call -
+  //matching what PLCValuesToTagValues already does.
   procedure AddToResult(ValueToAdd:Double; var Result:TArrayOfDouble);
-  var
-    i:LongInt;
   begin
-    i:=Length(Result);
-    SetLength(Result,i+1);
-    Result[i]:=ValueToAdd;
+    if resIdx>=Length(Result) then
+      SetLength(Result, (Length(Result)*2)+1);
+    Result[resIdx]:=ValueToAdd;
+    inc(resIdx);
   end;
 
 begin
@@ -1690,323 +1844,328 @@ begin
   end;
 
   GetMem(PtrByte, AreaSize);
-  ResetPointers;
+  try
+    ResetPointers;
 
-  //joga os valores puros lidos do driver para a area de memória para nao perder valores.
-  //move the raw values to the work memory to don't loose data.
-  valueidx:=0;
-  case FProtocolTagType of
-    ptBit: begin
-      while valueidx<ProtocolSize do begin
-        bit:=(valueidx+ProtocolOffSet) mod 8;
+    //joga os valores puros lidos do driver para a area de memória para nao perder valores.
+    //move the raw values to the work memory to don't loose data.
+    valueidx:=0;
+    case FProtocolTagType of
+      ptBit: begin
+        while valueidx<ProtocolSize do begin
+          bit:=(valueidx+ProtocolOffSet) mod 8;
 
-        PtrByteWalker^:=PtrByteWalker^ or (trunc(FRawProtocolValues[valueidx+ProtocolOffSet]) shl bit);
-        if bit>=7 then
-          Inc(PtrByteWalker);
-        inc(valueidx);
-      end;
-    end;
-    ptByte, ptShortInt:
-       while valueidx<ProtocolSize do begin
-         PtrByteWalker^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]) AND $FF;
-         inc(valueidx);
-         Inc(PtrByteWalker);
-       end;
-    ptWord, ptSmallInt:
-       while valueidx<ProtocolSize do begin
-         PtrWordWalker^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]) AND $FFFF;
-         inc(valueidx);
-         Inc(PtrWordWalker);
-       end;
-    ptDWord, ptLongInt, ptFloat:
-       while valueidx<ProtocolSize do begin
-         case FProtocolTagType of
-           ptLongInt: PLongInt(PtrDWordWalker)^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]);
-           ptDWord:   PtrDWordWalker^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]) AND $FFFFFFFF;
-           ptFloat:   PSingle(PtrDWordWalker)^:=FRawProtocolValues[valueidx+ProtocolOffSet];
-         end;
-         inc(valueidx);
-         Inc(PtrDWordWalker);
-       end;
-    ptQWord, ptInt64, ptDouble:
-       while valueidx<ProtocolSize do begin
-         case FProtocolTagType of
-           ptInt64:  PInt64(PtrQWordWalker)^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]);
-           ptQWord:  PQWord(PtrQWordWalker)^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]);
-           ptDouble: PDouble(PtrQWordWalker)^:=FRawProtocolValues[valueidx+ProtocolOffSet];
-         end;
-         inc(valueidx);
-         Inc(PtrQWordWalker);
-       end;
-  end;
-
-  ResetPointers;
-  valueidx:=0;
-  //move os dados para area de trabalho.
-  //move data to the work memory.
-  case FTagType of
-    pttByte, pttShortInt: begin
-       inc(PtrByteWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
-       while valueidx<Length(Values) do begin
-         PtrByteWalker^:=trunc(Values[valueidx]) AND $FF;
-         inc(valueidx);
-         Inc(PtrByteWalker);
-       end;
-    end;
-    pttWord, pttSmallInt: begin
-       inc(PtrWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
-       while valueidx<Length(Values) do begin
-         PtrWordWalker^:=trunc(Values[valueidx]) AND $FFFF;
-
-         if FSwapBytes then begin
-           PtrByte1:=PByte(PtrWordWalker);
-           PtrByte2:=PtrByte1;
-           inc(PtrByte2);
-           ByteAux:=PtrByte1^;
-           PtrByte1^:=PtrByte2^;
-           PtrByte2^:=ByteAux;
-         end;
-
-         inc(valueidx);
-         Inc(PtrWordWalker);
-       end;
-    end;
-    pttDWord,
-    pttLongInt,
-    pttFloat: begin
-       inc(PtrDWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
-       while valueidx<Length(Values) do begin
-
-         if FTagType=pttLongInt then
-           PLongInt(PtrDWordWalker)^:=trunc(Values[valueidx]);
-         if FTagType=pttDWord then
-           PtrDWordWalker^:=trunc(Values[valueidx]) AND $FFFFFFFF;
-         if FTagType=pttFloat then
-           PSingle(PtrDWordWalker)^:=Values[valueidx];
-
-         if FSwapWords or FSwapBytes then begin
-           PtrWord1:=PWord(PtrDWordWalker);
-           PtrWord2:=PtrWord1;
-           inc(PtrWord2);
-         end;
-
-         if FSwapWords then begin
-           WordAux:=PtrWord1^;
-           PtrWord1^:=PtrWord2^;
-           PtrWord2^:=WordAux;
-         end;
-
-         if FSwapBytes then begin
-           PtrByte1:=PByte(PtrWord1);
-           PtrByte2:=PtrByte1;
-           inc(PtrByte2);
-           ByteAux:=PtrByte1^;
-           PtrByte1^:=PtrByte2^;
-           PtrByte2^:=ByteAux;
-
-           PtrByte1:=PByte(PtrWord2);
-           PtrByte2:=PtrByte1;
-           inc(PtrByte2);
-           ByteAux:=PtrByte1^;
-           PtrByte1^:=PtrByte2^;
-           PtrByte2^:=ByteAux;
-         end;
-
-         inc(valueidx);
-         Inc(PtrDWordWalker);
-       end;
-    end;
-    pttQWord,
-    pttInt64,
-    pttDouble: begin
-       inc(PtrQWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
-       while valueidx<Length(Values) do begin
-
-         if FTagType=pttInt64 then
-           PInt64(PtrQWordWalker)^:=trunc(Values[valueidx]);
-         if FTagType=pttQWord then
-           PtrQWordWalker^:=QWord(trunc(Values[valueidx]));
-         if FTagType=pttDouble then
-           PDouble(PtrQWordWalker)^:=Values[valueidx];
-
-         if FSwapDWords then begin
-           //initialize Dword Pointers
-           PtrDWord1:=PDWord(PtrQWordWalker);
-           PtrDWord2:=PtrDWord1;
-           inc(PtrDWord2);
-
-           //swap dwords
-           DWordAux  :=PtrDWord1^;
-           PtrDWord1^:=PtrDWord2^;
-           PtrDWord2^:=DWordAux;
-         end;
-
-         if FSwapWords then begin
-           //initializes DWord Pointers
-           PtrDWord1:=PDWord(PtrQWordWalker);
-           PtrDWord2:=PtrDWord1;
-           inc(PtrDWord2);
-
-           //initializa first 2 word pointers
-           PtrWord1:=PWord(PtrDWord1);
-           PtrWord2:=PtrWord1;
-           inc(PtrWord2);
-
-           //swap words
-           WordAux:=PtrWord1^;
-           PtrWord1^:=PtrWord2^;
-           PtrWord2^:=WordAux;
-
-           //initializes next 2 word pointers
-           PtrWord1:=PWord(PtrDWord2);
-           PtrWord2:=PtrWord1;
-           inc(PtrWord2);
-
-           //swap words.
-           WordAux:=PtrWord1^;
-           PtrWord1^:=PtrWord2^;
-           PtrWord2^:=WordAux;
-         end;
-
-         if FSwapBytes then begin
-           //initializes DWord Pointers
-           PtrDWord1:=PDWord(PtrQWordWalker);
-           PtrDWord2:=PtrDWord1;
-           inc(PtrDWord2);
-
-           //initializes first 2 word pointers
-           PtrWord1:=PWord(PtrDWord1);
-           PtrWord2:=PtrWord1;
-           inc(PtrWord2);
-
-           //initialize bytes 1 and 2
-           PtrByte1:=PByte(PtrWord1);
-           PtrByte2:=PtrByte1;
-           inc(PtrByte2);
-
-           //swap bytes
-           ByteAux:=PtrByte1^;
-           PtrByte1^:=PtrByte2^;
-           PtrByte2^:=ByteAux;
-
-           //initialize bytes 3 and 4
-           PtrByte1:=PByte(PtrWord2);
-           PtrByte2:=PtrByte1;
-           inc(PtrByte2);
-
-           //swap bytes
-           ByteAux:=PtrByte1^;
-           PtrByte1^:=PtrByte2^;
-           PtrByte2^:=ByteAux;
-
-           //initializes next 2 word pointers
-           PtrWord1:=PWord(PtrDWord2);
-           PtrWord2:=PtrWord1;
-           inc(PtrWord2);
-
-           //initialize bytes 5 and 6
-           PtrByte1:=PByte(PtrWord1);
-           PtrByte2:=PtrByte1;
-           inc(PtrByte2);
-
-           //swap bytes
-           ByteAux:=PtrByte1^;
-           PtrByte1^:=PtrByte2^;
-           PtrByte2^:=ByteAux;
-
-           //initialize bytes 7 and 8
-           PtrByte1:=PByte(PtrWord2);
-           PtrByte2:=PtrByte1;
-           inc(PtrByte2);
-
-           //swap bytes
-           ByteAux:=PtrByte1^;
-           PtrByte1^:=PtrByte2^;
-           PtrByte2^:=ByteAux;
-         end;
-
-         inc(valueidx);
-         Inc(PtrQWordWalker);
-       end;
-    end;
-  end;
-
-  ResetPointers;
-  AreaIdx:=0;
-  //faz as inversoes e move para o resultado.
-  //swap bytes and words (if necessary).
-  case FProtocolTagType of
-    ptBit: begin
-       while AreaIdx<AreaSize do begin
-         bitaux := Power(2,AreaIdx mod 8);
-         if (PtrByteWalker^ AND bitaux)=bitaux then
-           AddToResult(1, Result)
-         else
-           AddToResult(0, Result);
-
-         inc(AreaIdx);
-
-         if (AreaIdx mod 8)=0 then
-           inc(PtrByteWalker);
-       end;
-    end;
-    ptByte,
-    ptShortInt: begin
-      while AreaIdx<AreaSize do begin
-        if FProtocolTagType=ptShortInt then
-         AddToResult(PShortInt(PtrByteWalker)^, Result)
-        else
-          AddToResult(PtrByteWalker^, Result);
-        inc(AreaIdx);
-        inc(PtrByteWalker);
-      end;
-    end;
-    ptSmallInt,
-    ptWord: begin
-      while AreaIdx<AreaSize do begin
-        if FProtocolTagType=ptSmallInt then
-          AddToResult(PSmallInt(PtrWordWalker)^, Result)
-        else
-          AddToResult(PtrWordWalker^, Result);
-
-        inc(AreaIdx, 2);
-        inc(PtrWordWalker);
-      end;
-    end;
-    ptLongInt,
-    ptDWord,
-    ptFloat: begin
-      while AreaIdx<AreaSize do begin
-        case FProtocolTagType of
-          ptDWord:
-            AddToResult(PtrDWordWalker^, Result);
-          ptLongInt:
-            AddToResult(PLongInt(PtrDWordWalker)^, Result);
-          ptFloat:
-            AddToResult(PSingle(PtrDWordWalker)^, Result);
+          PtrByteWalker^:=PtrByteWalker^ or (trunc(FRawProtocolValues[valueidx+ProtocolOffSet]) shl bit);
+          if bit>=7 then
+            Inc(PtrByteWalker);
+          inc(valueidx);
         end;
-        inc(AreaIdx, 4);
-        inc(PtrDWordWalker);
+      end;
+      ptByte, ptShortInt:
+         while valueidx<ProtocolSize do begin
+           PtrByteWalker^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]) AND $FF;
+           inc(valueidx);
+           Inc(PtrByteWalker);
+         end;
+      ptWord, ptSmallInt:
+         while valueidx<ProtocolSize do begin
+           PtrWordWalker^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]) AND $FFFF;
+           inc(valueidx);
+           Inc(PtrWordWalker);
+         end;
+      ptDWord, ptLongInt, ptFloat:
+         while valueidx<ProtocolSize do begin
+           case FProtocolTagType of
+             ptLongInt: PLongInt(PtrDWordWalker)^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]);
+             ptDWord:   PtrDWordWalker^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]) AND $FFFFFFFF;
+             ptFloat:   PSingle(PtrDWordWalker)^:=FRawProtocolValues[valueidx+ProtocolOffSet];
+           end;
+           inc(valueidx);
+           Inc(PtrDWordWalker);
+         end;
+      ptQWord, ptInt64, ptDouble:
+         while valueidx<ProtocolSize do begin
+           case FProtocolTagType of
+             ptInt64:  PInt64(PtrQWordWalker)^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]);
+             ptQWord:  PQWord(PtrQWordWalker)^:=trunc(FRawProtocolValues[valueidx+ProtocolOffSet]);
+             ptDouble: PDouble(PtrQWordWalker)^:=FRawProtocolValues[valueidx+ProtocolOffSet];
+           end;
+           inc(valueidx);
+           Inc(PtrQWordWalker);
+         end;
+    end;
+
+    ResetPointers;
+    valueidx:=0;
+    //move os dados para area de trabalho.
+    //move data to the work memory.
+    case FTagType of
+      pttByte, pttShortInt: begin
+         inc(PtrByteWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
+         while valueidx<Length(Values) do begin
+           PtrByteWalker^:=trunc(Values[valueidx]) AND $FF;
+           inc(valueidx);
+           Inc(PtrByteWalker);
+         end;
+      end;
+      pttWord, pttSmallInt: begin
+         inc(PtrWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
+         while valueidx<Length(Values) do begin
+           PtrWordWalker^:=trunc(Values[valueidx]) AND $FFFF;
+
+           if FSwapBytes then begin
+             PtrByte1:=PByte(PtrWordWalker);
+             PtrByte2:=PtrByte1;
+             inc(PtrByte2);
+             ByteAux:=PtrByte1^;
+             PtrByte1^:=PtrByte2^;
+             PtrByte2^:=ByteAux;
+           end;
+
+           inc(valueidx);
+           Inc(PtrWordWalker);
+         end;
+      end;
+      pttDWord,
+      pttLongInt,
+      pttFloat: begin
+         inc(PtrDWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
+         while valueidx<Length(Values) do begin
+
+           if FTagType=pttLongInt then
+             PLongInt(PtrDWordWalker)^:=trunc(Values[valueidx]);
+           if FTagType=pttDWord then
+             PtrDWordWalker^:=trunc(Values[valueidx]) AND $FFFFFFFF;
+           if FTagType=pttFloat then
+             PSingle(PtrDWordWalker)^:=Values[valueidx];
+
+           if FSwapWords or FSwapBytes then begin
+             PtrWord1:=PWord(PtrDWordWalker);
+             PtrWord2:=PtrWord1;
+             inc(PtrWord2);
+           end;
+
+           if FSwapWords then begin
+             WordAux:=PtrWord1^;
+             PtrWord1^:=PtrWord2^;
+             PtrWord2^:=WordAux;
+           end;
+
+           if FSwapBytes then begin
+             PtrByte1:=PByte(PtrWord1);
+             PtrByte2:=PtrByte1;
+             inc(PtrByte2);
+             ByteAux:=PtrByte1^;
+             PtrByte1^:=PtrByte2^;
+             PtrByte2^:=ByteAux;
+
+             PtrByte1:=PByte(PtrWord2);
+             PtrByte2:=PtrByte1;
+             inc(PtrByte2);
+             ByteAux:=PtrByte1^;
+             PtrByte1^:=PtrByte2^;
+             PtrByte2^:=ByteAux;
+           end;
+
+           inc(valueidx);
+           Inc(PtrDWordWalker);
+         end;
+      end;
+      pttQWord,
+      pttInt64,
+      pttDouble: begin
+         inc(PtrQWordWalker,((Offset*FCurrentWordSize) mod FProtocolWordSize) div FCurrentWordSize);
+         while valueidx<Length(Values) do begin
+
+           if FTagType=pttInt64 then
+             PInt64(PtrQWordWalker)^:=trunc(Values[valueidx]);
+           if FTagType=pttQWord then
+             PtrQWordWalker^:=QWord(trunc(Values[valueidx]));
+           if FTagType=pttDouble then
+             PDouble(PtrQWordWalker)^:=Values[valueidx];
+
+           if FSwapDWords then begin
+             //initialize Dword Pointers
+             PtrDWord1:=PDWord(PtrQWordWalker);
+             PtrDWord2:=PtrDWord1;
+             inc(PtrDWord2);
+
+             //swap dwords
+             DWordAux  :=PtrDWord1^;
+             PtrDWord1^:=PtrDWord2^;
+             PtrDWord2^:=DWordAux;
+           end;
+
+           if FSwapWords then begin
+             //initializes DWord Pointers
+             PtrDWord1:=PDWord(PtrQWordWalker);
+             PtrDWord2:=PtrDWord1;
+             inc(PtrDWord2);
+
+             //initializa first 2 word pointers
+             PtrWord1:=PWord(PtrDWord1);
+             PtrWord2:=PtrWord1;
+             inc(PtrWord2);
+
+             //swap words
+             WordAux:=PtrWord1^;
+             PtrWord1^:=PtrWord2^;
+             PtrWord2^:=WordAux;
+
+             //initializes next 2 word pointers
+             PtrWord1:=PWord(PtrDWord2);
+             PtrWord2:=PtrWord1;
+             inc(PtrWord2);
+
+             //swap words.
+             WordAux:=PtrWord1^;
+             PtrWord1^:=PtrWord2^;
+             PtrWord2^:=WordAux;
+           end;
+
+           if FSwapBytes then begin
+             //initializes DWord Pointers
+             PtrDWord1:=PDWord(PtrQWordWalker);
+             PtrDWord2:=PtrDWord1;
+             inc(PtrDWord2);
+
+             //initializes first 2 word pointers
+             PtrWord1:=PWord(PtrDWord1);
+             PtrWord2:=PtrWord1;
+             inc(PtrWord2);
+
+             //initialize bytes 1 and 2
+             PtrByte1:=PByte(PtrWord1);
+             PtrByte2:=PtrByte1;
+             inc(PtrByte2);
+
+             //swap bytes
+             ByteAux:=PtrByte1^;
+             PtrByte1^:=PtrByte2^;
+             PtrByte2^:=ByteAux;
+
+             //initialize bytes 3 and 4
+             PtrByte1:=PByte(PtrWord2);
+             PtrByte2:=PtrByte1;
+             inc(PtrByte2);
+
+             //swap bytes
+             ByteAux:=PtrByte1^;
+             PtrByte1^:=PtrByte2^;
+             PtrByte2^:=ByteAux;
+
+             //initializes next 2 word pointers
+             PtrWord1:=PWord(PtrDWord2);
+             PtrWord2:=PtrWord1;
+             inc(PtrWord2);
+
+             //initialize bytes 5 and 6
+             PtrByte1:=PByte(PtrWord1);
+             PtrByte2:=PtrByte1;
+             inc(PtrByte2);
+
+             //swap bytes
+             ByteAux:=PtrByte1^;
+             PtrByte1^:=PtrByte2^;
+             PtrByte2^:=ByteAux;
+
+             //initialize bytes 7 and 8
+             PtrByte1:=PByte(PtrWord2);
+             PtrByte2:=PtrByte1;
+             inc(PtrByte2);
+
+             //swap bytes
+             ByteAux:=PtrByte1^;
+             PtrByte1^:=PtrByte2^;
+             PtrByte2^:=ByteAux;
+           end;
+
+           inc(valueidx);
+           Inc(PtrQWordWalker);
+         end;
       end;
     end;
-    ptInt64,
-    ptQWord,
-    ptDouble: begin
-      while AreaIdx<AreaSize do begin
-        case FProtocolTagType of
-          ptQWord:
-            AddToResult(PtrQWordWalker^, Result);
-          ptInt64:
-            AddToResult(PInt64(PtrQWordWalker)^, Result);
-          ptDouble:
-            AddToResult(PDouble(PtrQWordWalker)^, Result);
+
+    ResetPointers;
+    AreaIdx:=0;
+    resIdx:=0;
+    //faz as inversoes e move para o resultado.
+    //swap bytes and words (if necessary).
+    case FProtocolTagType of
+      ptBit: begin
+         while AreaIdx<AreaSize do begin
+           bitaux := Power(2,AreaIdx mod 8);
+           if (PtrByteWalker^ AND bitaux)=bitaux then
+             AddToResult(1, Result)
+           else
+             AddToResult(0, Result);
+
+           inc(AreaIdx);
+
+           if (AreaIdx mod 8)=0 then
+             inc(PtrByteWalker);
+         end;
+      end;
+      ptByte,
+      ptShortInt: begin
+        while AreaIdx<AreaSize do begin
+          if FProtocolTagType=ptShortInt then
+           AddToResult(PShortInt(PtrByteWalker)^, Result)
+          else
+            AddToResult(PtrByteWalker^, Result);
+          inc(AreaIdx);
+          inc(PtrByteWalker);
         end;
-        inc(AreaIdx, 8);
-        inc(PtrQWordWalker);
+      end;
+      ptSmallInt,
+      ptWord: begin
+        while AreaIdx<AreaSize do begin
+          if FProtocolTagType=ptSmallInt then
+            AddToResult(PSmallInt(PtrWordWalker)^, Result)
+          else
+            AddToResult(PtrWordWalker^, Result);
+
+          inc(AreaIdx, 2);
+          inc(PtrWordWalker);
+        end;
+      end;
+      ptLongInt,
+      ptDWord,
+      ptFloat: begin
+        while AreaIdx<AreaSize do begin
+          case FProtocolTagType of
+            ptDWord:
+              AddToResult(PtrDWordWalker^, Result);
+            ptLongInt:
+              AddToResult(PLongInt(PtrDWordWalker)^, Result);
+            ptFloat:
+              AddToResult(PSingle(PtrDWordWalker)^, Result);
+          end;
+          inc(AreaIdx, 4);
+          inc(PtrDWordWalker);
+        end;
+      end;
+      ptInt64,
+      ptQWord,
+      ptDouble: begin
+        while AreaIdx<AreaSize do begin
+          case FProtocolTagType of
+            ptQWord:
+              AddToResult(PtrQWordWalker^, Result);
+            ptInt64:
+              AddToResult(PInt64(PtrQWordWalker)^, Result);
+            ptDouble:
+              AddToResult(PDouble(PtrQWordWalker)^, Result);
+          end;
+          inc(AreaIdx, 8);
+          inc(PtrQWordWalker);
+        end;
       end;
     end;
+    SetLength(Result, resIdx);
+  finally
+    Freemem(PtrByte);
   end;
-  Freemem(PtrByte);
 end;
 
 function TPLCTag.GetAvgUpdateRate:Double;
@@ -2019,12 +2178,12 @@ end;
 
 function TPLCTag.RemainingMiliseconds:Int64;
 begin
-  Result:=PUpdateTime-MilliSecondsBetween(CrossNow,PValueTimeStamp);
+  Result:=PUpdateTime-(GetTickCount64 - PClockMonotonicTimeStamp);
 end;
 
 function TPLCTag.RemainingMilisecondsForNextScan:Int64;
 begin
-  Result:=PUpdateTime-MilliSecondsBetween(CrossNow,PLastScanTimeStamp);
+  Result:=PUpdateTime-(GetTickCount64 - PLastScanTimeStamp);
 end;
 
 function TPLCTag.GetUpdateTime: Int64;
@@ -2048,6 +2207,7 @@ end;
 
 constructor TTagMananger.Create;
 begin
+  InitCriticalSection(FLock);
   SetLength(ftags,0);
 end;
 
@@ -2055,12 +2215,15 @@ destructor TTagMananger.Destroy;
 begin
   if Length(ftags)>0 then
     Raise Exception.Create(SCannotDestroyBecauseTagsStillManaged);
+  DoneCriticalSection(FLock);
 end;
 
 procedure  TTagMananger.AddTag(Tag:TPLCTag);
 var
   c,h:LongInt;
 begin
+  EnterCriticalSection(FLock);
+  try
   for c:=0 to High(ftags) do begin
     if ftags[c]=Tag then exit;
     if (ftags[c]<>Tag) and (ftags[c].TagGUID=tag.TagGUID) then begin
@@ -2073,6 +2236,9 @@ begin
   h:=Length(ftags);
   SetLength(ftags,h+1);
   ftags[h]:=Tag;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 procedure  TTagMananger.RemoveTag(Tag:TPLCTag);
@@ -2080,6 +2246,8 @@ var
   c,h:LongInt;
   found:Boolean;
 begin
+  EnterCriticalSection(FLock);
+  try
   found:=false;
   for c:=0 to High(ftags) do
     if ftags[c]=Tag then begin
@@ -2090,7 +2258,14 @@ begin
   if found then begin
     h:=High(ftags);
     ftags[c]:=ftags[h];
-    SetLength(ftags,Max(0,h-1));
+    // h is the old last index; after replacing the deleted slot with the
+    // last element the array must keep exactly h elements (0..h-1).
+    // The old code used h-1 and silently dropped one extra LIVE tag on
+    // every removal, corrupting the manager (found 2026-11-27).
+    SetLength(ftags,h);
+  end;
+  finally
+    LeaveCriticalSection(FLock);
   end;
 end;
 

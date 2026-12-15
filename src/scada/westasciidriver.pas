@@ -84,7 +84,7 @@ type
   TWestRegister = record
     Value:Double;
     Decimal:Byte;
-    Timestamp:TDateTime;
+    ClkMonoTStamp:QWord;
     LastReadResult, LastWriteResult:TProtocolIOResult;
     ScanTimes:Array of TScanTime;
     MinScanTime:LongInt;
@@ -130,7 +130,7 @@ type
     Value:Double;
     Decimal:Byte;
     IOResult:TProtocolIOResult;
-    TimeStamp:TDateTime;
+    ClkMonoTStamp:QWord;
   end;
 
   {$IFDEF PORTUGUES}
@@ -325,7 +325,7 @@ var
 implementation
 
 uses PLCTagNumber, math, dateutils, hsstrings,
-  crossdatetime, pascalScadaMTPCPU;
+  pascalScadaMTPCPU;
 
 constructor TWestASCIIDriver.Create(AOwner:TComponent);
 begin
@@ -507,10 +507,10 @@ begin
       regini := 0;
       usados := 0;
       with FWestDevices[plc] do begin
-        usados := ifthen((Length(Registers[0].ScanTimes)>0) and (MilliSecondsBetween(CrossNow,Registers[0].Timestamp)>=Registers[0].MinScanTime),usados+1,usados);
-        usados := ifthen((Length(Registers[1].ScanTimes)>0) and (MilliSecondsBetween(CrossNow,Registers[1].Timestamp)>=Registers[1].MinScanTime),usados+1,usados);
-        usados := ifthen((Length(Registers[2].ScanTimes)>0) and (MilliSecondsBetween(CrossNow,Registers[2].Timestamp)>=Registers[2].MinScanTime),usados+1,usados);
-        usados := ifthen((Length(Registers[3].ScanTimes)>0) and (MilliSecondsBetween(CrossNow,Registers[3].Timestamp)>=Registers[3].MinScanTime),usados+1,usados);
+        usados := ifthen((Length(Registers[0].ScanTimes)>0) and ((GetTickCount64 - Registers[0].ClkMonoTStamp)>=Registers[0].MinScanTime),usados+1,usados);
+        usados := ifthen((Length(Registers[1].ScanTimes)>0) and ((GetTickCount64 - Registers[1].ClkMonoTStamp)>=Registers[1].MinScanTime),usados+1,usados);
+        usados := ifthen((Length(Registers[2].ScanTimes)>0) and ((GetTickCount64 - Registers[2].ClkMonoTStamp)>=Registers[2].MinScanTime),usados+1,usados);
+        usados := ifthen((Length(Registers[3].ScanTimes)>0) and ((GetTickCount64 - Registers[3].ClkMonoTStamp)>=Registers[3].MinScanTime),usados+1,usados);
       end;
 
       tagrec.Station:=FWestDevices[plc].Address;
@@ -536,7 +536,7 @@ begin
       for reg := regini to High(FWestDevices[plc].Registers) do
         with FWestDevices[plc].Registers[reg] do
           if Length(ScanTimes)>0 then begin
-            msbetween:=MilliSecondsBetween(CrossNow,Timestamp);
+            msbetween:=(GetTickCount64 - ClkMonoTStamp);
             if msbetween>=MinScanTime then begin
               tagrec.Address:=reg;
               DoRead(tagrec, values, false);
@@ -584,7 +584,7 @@ begin
       SetLength(values.Values,1);
       values.Values[0]:=FWestDevices[plc].Registers[TagRec.Address].Value;
       values.LastQueryResult:=FWestDevices[plc].Registers[TagRec.Address].LastReadResult;
-      values.ValuesTimestamp:=FWestDevices[plc].Registers[TagRec.Address].Timestamp;
+      values.ClkMonotonicTStamp:=FWestDevices[plc].Registers[TagRec.Address].ClkMonoTStamp;
       break;
     end;
 end;
@@ -627,7 +627,7 @@ begin
     with FWestDevices[plc].Registers[tagrec.Address] do begin
       if (Length(Values)>0) and (Result=ioOk) then begin
         Value:=Values[0];
-        Timestamp:=CrossNow;
+        ClkMonoTStamp:=GetTickCount64;
       end;
       LastWriteResult:=Result;
     end;
@@ -657,18 +657,21 @@ begin
       break;
     end;
 
-  if Length({%H-}Values)>0 then
-    Result := ParameterValue(tagrec.Station,ParameterList[tagrec.Address].ParameterID,Values[0],dec)
-  else begin
-    Result := ioDriverError;
-  end;
+  //Values e' um parametro "out": chega sempre vazio, e testar o tamanho dele
+  //fazia a leitura sincrona - tag.Read - devolver ioDriverError sem nunca
+  //falar com o controlador. O que se le e' um valor so'.
+  //Values is an "out" parameter: it always arrives empty, and testing its
+  //length made the synchronous read - tag.Read - answer ioDriverError without
+  //ever talking to the controller. What is read is a single value.
+  SetLength({%H-}Values,1);
+  Result := ParameterValue(tagrec.Station,ParameterList[tagrec.Address].ParameterID,Values[0],dec);
 
   if foundplc then
     with FWestDevices[plc].Registers[tagrec.Address] do begin
       if (Length(Values)>0) and (Result=ioOk) then begin
         Value:=Values[0];
         Decimal := dec;
-        Timestamp:=CrossNow;
+        ClkMonoTStamp:=GetTickCount64;
       end;
       LastReadResult:=Result;
     end;
@@ -826,58 +829,36 @@ end;
 
 function  TWestASCIIDriver.DoubleToWestAuto(var buffer:Array of Byte; const Value:Double):TProtocolIOResult;
 var
-   caso:BYTE;
-   numaux:Extended;
-   c:LongInt;
+   dec, c:LongInt;
+   n:Int64;
    aux:AnsiString;
 begin
-  caso:=255;
+  Result := ioIllegalValue;
+  if (Value>=10000) or (Value<=-10000) then exit;
 
-  if (Value>=10000) or (Value<=-10000) then begin
-    Result := ioIllegalValue;
-    exit;
-  end;
-
-  caso:=IfThen((Value>=1000) and (Value<10000),$30,caso);
-  caso:=IfThen((Value>=100) and (Value<1000),$31,caso);
-  caso:=IfThen((Value>=10) and (Value<100),$32,caso);
-  caso:=IfThen((Value>=0) and (Value<10),$33,caso);
-
-  caso:=IfThen((Value<=-1000) and (Value>-10000),$35,caso);
-  caso:=IfThen((Value<=-100) and (Value>-1000),$36,caso);
-  caso:=IfThen((Value<=-10) and (Value>-100),$37,caso);
-  caso:=IfThen((Value < 0) and (Value>-10),$38,caso);
-
-  case caso of
-    $30:
-      numaux := Value;
-    $31:
-      numaux := Value*10;
-    $32:
-      numaux := Value*100;
-    $33:
-      numaux := Value*1000;
-    $35:
-      numaux := Value*(-1);
-    $36:
-      numaux := Value*(-10);
-    $37:
-      numaux := Value*(-100);
-    $38:
-      numaux := Value*(-1000);
-    else begin
-      Result := ioIllegalValue;
+  //o maior numero de casas em que os quatro digitos, JA' ARREDONDADOS, ainda
+  //cabem. Antes as casas eram escolhidas pela grandeza do valor e o
+  //arredondamento vinha depois: 999.96 ganhava uma casa, virava "10000",
+  //perdia o quinto digito e ia como "1000" com uma casa - que o controlador
+  //le como 100.0.
+  //the most decimal places in which the four digits, ALREADY ROUNDED, still
+  //fit. Before, the places were chosen by the magnitude and the rounding came
+  //afterwards: 999.96 got one place, became "10000", lost the fifth digit and
+  //went as "1000" with one place - which the controller reads as 100.0.
+  for dec:=3 downto 0 do begin
+    n:=Round(Abs(Value)*IntPower(10,dec));
+    if n<=9999 then begin
+      aux := Format('%.4d',[n]);
+      for c:=0 to 3 do
+        buffer[c] := Ord(aux[1+c]);
+      if Value<0 then
+        buffer[4] := $35+dec
+      else
+        buffer[4] := $30+dec;
+      Result := ioOk;
       exit;
     end;
   end;
-
-   aux := FormatFloat('0000',Abs(numaux));
-
-   for c:=0 to 3 do
-      buffer[c] := StrToInt(aux[1+c])+48;
-
-   buffer[4] := caso;
-   Result := ioOk;
 end;
 
 function  TWestASCIIDriver.DoubleToWestManual(var buffer:Array of Byte; const Value:Double; const dec:BYTE):TProtocolIOResult;
@@ -932,10 +913,16 @@ begin
       end;
    end;
 
-   aux := FormatFloat('0000',Abs(numaux));
+   //arredondado, o valor pode passar a cinco digitos: nao cabe no quadro
+   //rounded, the value may reach five digits: it does not fit the frame
+   if Round(Abs(numaux))>9999 then begin
+      Result := ioIllegalValue;
+      exit;
+   end;
+   aux := Format('%.4d',[Round(Abs(numaux))]);
 
    for c:=0 to 3 do
-      buffer[c] := StrToInt(aux[1+c])+48;
+      buffer[c] := Ord(aux[1+c]);
 
    buffer[4] := caso;
    Result := ioOk;
@@ -1212,38 +1199,38 @@ begin
     Result := WestToDouble(buffer[0+OffsetSpace], ScanTableValues.SP.Value, ScanTableValues.SP.Decimal);
     if (Result=ioCommError) then
       exit;
-    ScanTableValues.SP.TimeStamp:=CrossNow;
+    ScanTableValues.SP.ClkMonoTStamp:=GetTickCount64;
     ScanTableValues.SP.IOResult:=Result;
 
     Result := WestToDouble(buffer[5+OffsetSpace], ScanTableValues.PV.Value, ScanTableValues.PV.Decimal);
     if (Result=ioCommError) then
       exit;
-    ScanTableValues.PV.TimeStamp:=CrossNow;
+    ScanTableValues.PV.ClkMonoTStamp:=GetTickCount64;
     ScanTableValues.PV.IOResult:=Result;
 
     Result := WestToDouble(buffer[10+OffsetSpace], ScanTableValues.Out1.Value, ScanTableValues.Out1.Decimal);
     if (Result=ioCommError) then
       exit;
-    ScanTableValues.Out1.TimeStamp:=CrossNow;
+    ScanTableValues.Out1.ClkMonoTStamp:=GetTickCount64;
     ScanTableValues.Out1.IOResult:=Result;
 
     if OffsetSize=0 then begin
       Result := WestToDouble(buffer[15+OffsetSpace], ScanTableValues.Status.Value, ScanTableValues.Status.Decimal);
       if (Result=ioCommError) then
         exit;
-      ScanTableValues.Status.TimeStamp:=CrossNow;
+      ScanTableValues.Status.ClkMonoTStamp:=GetTickCount64;
       ScanTableValues.Status.IOResult:=Result;
     end else begin
       Result := WestToDouble(buffer[15+OffsetSpace], ScanTableValues.Out2.Value, ScanTableValues.Out2.Decimal);
       if (Result=ioCommError) then
         exit;
-      ScanTableValues.Out2.TimeStamp:=CrossNow;
+      ScanTableValues.Out2.ClkMonoTStamp:=GetTickCount64;
       ScanTableValues.Out2.IOResult:=Result;
 
       Result := WestToDouble(buffer[20+OffsetNo+OffsetSpace], ScanTableValues.Status.Value, ScanTableValues.Status.Decimal);
       if (Result=ioCommError) then
         exit;
-      ScanTableValues.Status.TimeStamp:=CrossNow;
+      ScanTableValues.Status.ClkMonoTStamp:=GetTickCount64;
       ScanTableValues.Status.IOResult:=Result;
     end;
     Result := ioOk;
@@ -1281,7 +1268,7 @@ procedure TWestASCIIDriver.AssignScanTableToReg(const stablereg:TScanTableReg; v
 begin
   if stablereg.IOResult=ioOk then begin
     WestReg.Value:=stablereg.Value;
-    WestReg.Timestamp:=stablereg.TimeStamp;
+    WestReg.ClkMonoTStamp:=stablereg.ClkMonoTStamp;
     WestReg.Decimal:=stablereg.Decimal;
   end;
   WestReg.LastReadResult:=stablereg.IOResult;

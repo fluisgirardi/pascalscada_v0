@@ -36,10 +36,14 @@ type
     FSuccessfulLogin:TNotifyEvent;
     FFailureLogin:TNotifyEvent;
     FUserChanged:TUserChangedEvent;
+    FLastLoginError:UTF8String;
 
     FRegisteredSecurityCodes:TStringList;
 
     frmLoginDlg:TpsHMIfrmUserAuthentication;
+
+    //: @exclude
+    FSimulateAppShutdown: Boolean;
 
     function  GetLoginTime:TDateTime;
     procedure SetInactiveTimeOut({%H-}t:Cardinal);
@@ -76,6 +80,8 @@ type
     procedure WaitForEmptyChipCard; virtual;
     procedure StartDelayedChipCardRead;
     procedure StopDelayedChipCardRead;
+    //: @exclude
+    property SimulateAppShutdown: Boolean read FSimulateAppShutdown write FSimulateAppShutdown;
   public
     constructor Create(AOwner:TComponent); override;
     destructor  Destroy; override;
@@ -91,6 +97,8 @@ type
     procedure   UnregisterSecurityCode({%H-}sc:UTF8String); virtual;
 
     function    CanAccess({%H-}sc:UTF8String):Boolean; virtual;
+    //: Tells whether the user identified by its login (not by UID) holds the security code sc. Does not log anybody in. Base: always false.
+    function    UserLoginCanAccess({%H-}aUserLogin, {%H-}sc:UTF8String):Boolean; virtual;
     function    GetRegisteredAccessCodes:TStringList; virtual;
 
     function    CheckIfUserIsAllowed({%H-}sc: UTF8String; RequireUserLogin: Boolean; var userlogin: UTF8String; const UserHint:UTF8String): Boolean; virtual;
@@ -100,6 +108,9 @@ type
     property UserLogged:Boolean read GetLoggedUser;
     property CurrentUserName:UTF8String read GetCurrentUserName;
     property CurrentUserLogin:UTF8String read GetCurrentUserLogin;
+
+    //: Message returned by the server describing why the last login/CheckUserAndPassword call failed, when available.
+    property LastLoginError:UTF8String read FLastLoginError;
   end;
 
 const
@@ -107,7 +118,19 @@ const
 
 implementation
 
-uses ControlSecurityManager, hsstrings;
+uses ControlSecurityManager, hsstrings, pscadalog;
+
+//: lcSecurity messages. Never the password: only the login and what happened.
+procedure LogSecurity(Sender:TObject; Level:TpSCADALogLevel; const Msg:String);
+begin
+  if PSLogWants(lcSecurity, Level) then
+    PSLog(Sender, lcSecurity, Level, Msg);
+end;
+
+function HowName(res:Integer):String;
+begin
+  if res=mrOKChipCard then Result := 'chip card' else Result := 'password';
+end;
 
 constructor TBasicUserManagement.Create(AOwner:TComponent);
 begin
@@ -200,13 +223,21 @@ begin
 
             FLoggedSince:=Now;
             Result:=true;
+            LogSecurity(Self, llInfo, Format('login: %s (%s)', [FCurrentUserLogin, HowName(res)]));
             GetControlSecurityManager.UpdateControls;
             DoSuccessfulLogin;
             DoUserChanged;
           end else begin
+            if res=mrOK then
+              LogSecurity(Self, llWarning, Format('login failed: %s (password)', [frmLoginDlg.edtusername.Text]))
+            else
+              LogSecurity(Self, llWarning, 'login failed (chip card)');
             DoFailureLogin;
+            if Trim(FLastLoginError)<>'' then
+              MessageDlg(SLoginErrorTitle, FLastLoginError, mtError, [mbOK], 0);
             inc(retries);
             if (FLoginRetries>0) and (retries>=FLoginRetries) then begin
+              LogSecurity(Self, llWarning, Format('login blocked for %d ms after %d failures', [LoginFrozenTime, retries]));
               frmLoginDlg.DisableEntry;
               frozenTimer.Enabled:=true;
               frmLoginDlg.ShowModal;
@@ -241,9 +272,13 @@ begin
     FCurrentUserLogin:=Userlogin;
     FLoggedSince:=Now;
     Result:=true;
+    LogSecurity(Self, llInfo, Format('login: %s (password)', [Userlogin]));
     GetControlSecurityManager.UpdateControls;
     DoSuccessfulLogin;
     DoUserChanged;
+  end else begin
+    LogSecurity(Self, llWarning, Format('login failed: %s (password)', [Userlogin]));
+    DoFailureLogin;
   end;
 end;
 
@@ -252,6 +287,8 @@ var
   AUserChanged:Boolean;
 begin
   AUserChanged := FLoggedUser or (FUID>=0);
+  if AUserChanged then
+    LogSecurity(Self, llInfo, 'logout: '+GetCurrentUserLogin);
   FLoggedUser:=false;
   FCurrentUserName:='';
   FCurrentUserLogin:='';
@@ -294,6 +331,12 @@ begin
   Result:=false;
 end;
 
+function TBasicUserManagement.UserLoginCanAccess(aUserLogin, sc: UTF8String
+  ): Boolean;
+begin
+  Result:=false;
+end;
+
 function    TBasicUserManagement.GetRegisteredAccessCodes:TStringList;
 begin
   Result:=TStringList.Create;
@@ -317,6 +360,7 @@ begin
   if UserLogged and CanAccess(sc) and (RequireUserLogin=false) then begin
     userlogin:=GetCurrentUserLogin;
     Result:=true;
+    LogSecurity(Self, llDebug, Format('access to "%s" granted to %s (logged in)', [sc, userlogin]));
     exit;
   end;
 
@@ -380,10 +424,22 @@ begin
             else
               userlogin:=aUserLogin;
 
-          end else
+            LogSecurity(Self, llInfo, Format('access to "%s" granted to %s (%s)', [sc, userlogin, HowName(res)]));
+          end else begin
             Result:=false;
+            if res=mrOK then
+              LogSecurity(Self, llWarning, Format('access to "%s" denied to %s', [sc, frmLoginDlg.edtusername.Text]))
+            else
+              LogSecurity(Self, llWarning, Format('access to "%s" denied to %s', [sc, aUserLogin]));
+          end;
+        end else begin
+          if res=mrOK then
+            LogSecurity(Self, llWarning, Format('access to "%s" denied: login failed for %s', [sc, frmLoginDlg.edtusername.Text]))
+          else
+            LogSecurity(Self, llWarning, Format('access to "%s" denied: chip card not accepted', [sc]));
         end;
-      end;
+      end else
+        LogSecurity(Self, llDebug, Format('access to "%s" cancelled', [sc]));
 
     finally
       if Assigned(FChipCardReader) then begin
@@ -429,6 +485,14 @@ end;
 
 procedure TBasicUserManagement.ChipCardReaderProc(Data: PtrInt);
 begin
+  //ver THMIAnimation.RefreshAnimation (hmianimation.pas) para o padrao
+  //deste guard: uma chamada enfileirada via Application.QueueAsyncCall pode
+  //so' ser atendida durante o encerramento do app.
+  //see THMIAnimation.RefreshAnimation (hmianimation.pas) for the pattern
+  //behind this guard: a call queued via Application.QueueAsyncCall may only
+  //get handled during app shutdown.
+  if FSimulateAppShutdown or Application.Terminated or (AppDoNotCallAsyncQueue in Application.Flags) then exit;
+
   if assigned(FChipCardReader) and Assigned(frmLoginDlg) then begin
     if FChipCardReader.ChipCardRead(frmLoginDlg.ChipCardCode) then begin
       frmLoginDlg.ModalResult:=mrOKChipCard;

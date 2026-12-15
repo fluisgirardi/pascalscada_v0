@@ -83,6 +83,8 @@ type
     FMinLimit, FMaxLimit:Double;
 
     FSecurityCode:UTF8String;
+    //: @exclude
+    FSimulateAppShutdown: Boolean;
     procedure SetSecurityCode(sc:UTF8String);
 
     procedure RemoveHMITag(Sender:TObject);
@@ -98,7 +100,7 @@ type
     procedure SetPrefix(s:TCaption);
     procedure SetSufix(s:TCaption);
 
-    procedure SendValue(txt:TCaption);
+    procedure SendValue(txt:TCaption; RefuseSilently:Boolean = false);
 
     procedure WriteFaultCallBack(Sender:TObject);
     procedure TagChangeCallBack(Sender:TObject);
@@ -149,6 +151,8 @@ type
     //: @exclude
     procedure SetAlignment(Value: TAlignment);
     {$ENDIF}
+    //: @exclude
+    property SimulateAppShutdown: Boolean read FSimulateAppShutdown write FSimulateAppShutdown;
   public
     //: @exclude
     constructor Create(AOwner:TComponent); override;
@@ -388,6 +392,9 @@ begin
   FIsEnabled := inherited Enabled;
   FSend := [scLostFocus, scPressEnter];
   FIsEnabled:=true;
+  //: @seealso(THMIBasicControl.Create) sobre a flag de seguranca nascer verdadeira
+  //: @seealso(THMIBasicControl.Create) on the security flag being born true
+  FIsEnabledBySecurity:=true;
   if (csDesigning in ComponentState) then begin
     inherited Text := SWithoutTag;
     Modified := false;
@@ -522,15 +529,10 @@ begin
     t.AddTagChangeHandler(@TagChangeCallBack);
     t.AddRemoveTagHandler(@RemoveTagCallBack);
     FTag := t;
-    RefreshTagValue(0);
   end;
   FTag := t;
-
-  if (FTag=nil) and (csDesigning in ComponentState) then begin
-    inherited Text := SWithoutTag;
-    Modified := false;
-  end;
-
+  Modified := false;
+  RefreshTagValue(0);
 end;
 
 function  THMIEdit.GetHMITag:TPLCTag;
@@ -679,7 +681,33 @@ end;
 
 procedure THMIEdit.RefreshTagValue(DataPtr: PtrInt);
 begin
-  if ([csReading,csLoading,csDestroying]*ComponentState<>[]) or (FTag=nil) or Modified then begin
+  //ver THMIAnimation.RefreshAnimation (hmianimation.pas) para o padrao
+  //deste guard: uma chamada enfileirada via Application.QueueAsyncCall pode
+  //so' ser atendida durante o encerramento do app.
+  //see THMIAnimation.RefreshAnimation (hmianimation.pas) for the pattern
+  //behind this guard: a call queued via Application.QueueAsyncCall may only
+  //get handled during app shutdown.
+  if FSimulateAppShutdown or Application.Terminated or (AppDoNotCallAsyncQueue in Application.Flags) then exit;
+
+  if ([csReading,csLoading,csDestroying]*ComponentState<>[]) or Modified then begin
+    exit;
+  end;
+
+  if FTag=nil then begin
+    //sem tag nao ha' leitura: o controle mostra o seu estado de "sem valor"
+    //em vez de deixar na tela o ultimo numero lido, que continuaria parecendo
+    //leitura viva.
+    //with no tag there is no reading: the control shows its "no value" state
+    //instead of leaving the last number read on screen, which would go on looking
+    //like a live reading.
+    FBlockChange := true;
+    if (csDesigning in ComponentState) then
+      inherited Text := SWithoutTag
+    else
+      inherited Text := '';
+    oldValue := inherited Text;
+    Modified := false;
+    FBlockChange := false;
     exit;
   end;
 
@@ -704,7 +732,7 @@ begin
   end;
 end;
 
-procedure THMIEdit.SendValue(txt: TCaption);
+procedure THMIEdit.SendValue(txt: TCaption; RefuseSilently:Boolean);
 var
   x:Double;
 
@@ -716,10 +744,15 @@ var
 
   function SendIt:Boolean;
   begin
+    //SendIt e' parametro var: sem o valor inicial, um manipulador que
+    //nao atribua - ou que so' atribua em alguns ramos - deixa a decisao
+    //de escrever no CLP por conta do lixo da pilha.
+    //SendIt is a var parameter: with no initial value, a handler that
+    //does not assign it - or assigns it on some branches only - leaves the
+    //decision of writing to the PLC up to stack garbage.
+    Result:=true;
     if Assigned(FBeforeSendValueToTag) then
-      FBeforeSendValueToTag(Self,Txt,Result)
-    else
-      Result:=true;
+      FBeforeSendValueToTag(Self,Txt,Result);
   end;
 
 begin
@@ -728,23 +761,40 @@ begin
      (not Modified) then
      exit;
 
-  if not SendIt then exit;
-
   if Supports(FTag, ITagNumeric) then begin
+    //o texto e a faixa antes do evento: a aplicacao e' consultada sobre um
+    //valor que pode mesmo ser escrito, e nao sobre algo que nem numero e'.
+    //text and range before the event: the application is asked about a value
+    //that can really be written, not about something that is not even a
+    //number.
     if not TryStrToFloat(Txt,x) then begin
       inherited Text:=oldValue;
       exit;
     end;
-    if (FEnableMax and (x>FMaxLimit)) or (FEnableMin and (x<FMinLimit)) then
+    if (FEnableMax and (x>FMaxLimit)) or (FEnableMin and (x<FMinLimit)) then begin
+      //no modo scAnyChange o envio acontece a cada tecla, e um numero em
+      //construcao passa por fora da faixa no caminho: "150" num campo de ate'
+      //100 levantaria erro em "1", "15" e "150". Ali a recusa e' calada - o
+      //valor simplesmente nao vai.
+      //in scAnyChange mode the send happens on every keystroke, and a number
+      //being typed goes out of range on its way: "150" on a field capped at
+      //100 would raise on "1", "15" and "150". There the refusal is silent -
+      //the value simply does not go.
+      if RefuseSilently then exit;
       raise Exception.Create(SoutOfBounds);
+    end;
 
-    (FTag as ITagNumeric).Value := x;
+    if not SendIt then exit;
+
+    HMIWriteTagNumber(Self, FTag, x);
     DoAfterSendValue;
     exit;
   end;
 
+  if not SendIt then exit;
+
   if Supports(FTag, ITagString) then begin
-    (FTag as ITagString).Value := Txt;
+    HMIWriteTagString(Self, FTag, Txt);
     DoAfterSendValue;
     exit;
   end;
@@ -760,9 +810,20 @@ procedure THMIEdit.KeyDown(var Key: Word; shift : TShiftState);
 begin
   if ((scPressEnter in FSend) and (key=VK_RETURN)) or
      ((scPressESC in FSend) and (key=VK_ESCAPE)) then begin
-     SendValue(Text);
-     FFreezedValue := false;
-     Modified := false;
+     //SendValue levanta excecao quando o valor esta' fora da faixa. Sem o
+     //finally, a marca de modificado ficava de pe' e o RefreshTagValue - que
+     //sai logo na entrada quando Modified - nunca mais atualizava a caixa: o
+     //operador seguia vendo o numero recusado enquanto o processo andava.
+     //SendValue raises when the value is out of range. Without the finally,
+     //the modified mark stayed up and RefreshTagValue - which exits right away
+     //when Modified - never refreshed the box again: the operator kept seeing
+     //the refused number while the process moved on.
+     try
+       SendValue(Text);
+     finally
+       FFreezedValue := false;
+       Modified := false;
+     end;
   end;
 
   if ( (not (scPressEnter in FSend)) and (key=VK_RETURN)) or
@@ -782,17 +843,23 @@ begin
 
   FFreezedValue := false;
 
-  if (scLostFocus in FSend) then begin
-     SendValue(Text);
-     Modified := false;
+  try
+    if (scLostFocus in FSend) then
+       SendValue(Text);
+  finally
+    //o mesmo cuidado do KeyDown: a recusa nao pode levar embora a volta da
+    //caixa ao valor do processo, o fechamento do teclado de tela e o DoExit
+    //herdado - que e' quem dispara o OnExit da aplicacao.
+    //the same care as in KeyDown: the refusal must not take away the box
+    //going back to the process value, the on screen keyboard closing and the
+    //inherited DoExit - which is what fires the application's OnExit.
+    Modified := false;
+    RefreshTagValue(0);
+
+    HideScreenKeyboard;
+
+    inherited DoExit;
   end;
-
-  Modified := false;
-  RefreshTagValue(0);
-
-  HideScreenKeyboard;
-
-  inherited DoExit;
 end;
 
 procedure THMIEdit.DoEnter;
@@ -827,7 +894,7 @@ begin
   end;
 
   if (scAnyChange in FSend) then
-    SendValue(Text);
+    SendValue(Text, true);
 
   inherited Change;
 end;
@@ -845,8 +912,15 @@ end;
 
 procedure THMIEdit.RemoveTagCallBack(Sender: TObject);
 begin
-  if Ftag=Sender then
+  if Ftag=Sender then begin
     FTag:=nil;
+    //o tag destruido e' o caminho mais comum em tela viva, e ate' agora
+    //deixava o ultimo valor escrito na caixa.
+    //the destroyed tag is the most common path on a live screen, and until now
+    //it left the last value written on the box.
+    Modified := false;
+    RefreshTagValue(0);
+  end;
 end;
 
 end.

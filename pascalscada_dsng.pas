@@ -11,7 +11,11 @@ uses
   bitmappertagassistant, blockstructtagassistant, comptagedt, 
   modbustagassistant, scadapropeditor, scadareg, siemenstagassistant, 
   ubitmapper, uelementmapper, uModbusTagBuilder, us7tagbuilder, 
-  ustructuremapper, uwesttagbuilder, westasciitagassistant, LazarusPackageIntf;
+  ustructuremapper, uwesttagbuilder, westasciitagassistant, 
+  rockwelltagassistant, ulgxtagbuilder, s7plustagassistant, us7plustagbuilder, 
+  s7pluscertpropedit, us7plusbasketbuilder, opcuatagassistant, opcuaserveredt,
+  h5utagcsv, uh5utagbuilder, h5utagassistant, codesysxml, ucodesysxmlbuilder,
+  codesysxmlassistant, LazarusPackageIntf;
 
 implementation
 

@@ -33,7 +33,7 @@ unit Tag;
 interface
 
 uses
-  SysUtils, Classes, crossthreads, MessageSpool, CrossEvent;
+  SysUtils, Classes, crossthreads, CrossEvent;
 
 {$IFNDEF FPC}
 const
@@ -51,7 +51,7 @@ type
   Defines the the update rate range of tags.
   }
   {$ENDIF}
-  TRefreshTime = 1..$7FFFFFFF;
+  TRefreshTime = 0..$7FFFFFFF;
 
   {$IFDEF PORTUGUES}
   //: Array dinamico de valores flutuantes.
@@ -150,6 +150,7 @@ type
   @value(ioUnknownError           Um código de erro desconhecido foi retornado.)
   @value(ioEmptyPacket            Um pacote vazio (sem dados) foi retornado.)
   @value(ioPartialOk              Uma ação teve sucesso parcial.)
+  @value(ioAuthError              O equipamento exige autenticação (usuário/senha) e a sessão não a tem.)
   }
   {$ELSE}
   {:
@@ -174,6 +175,7 @@ type
   @value(ioUnknownError           A invalid error code was returned.)
   @value(ioEmptyPacket            A empty packet was returned.)
   @value(ioPartialOk              An action was partially successful.)
+  @value(ioAuthError              The device requires authentication (user/password) and the session has none.)
   }
   {$ENDIF}
   TProtocolIOResult = (ioNone, ioOk, ioDriverError, ioCommError, ioTimeOut,
@@ -185,9 +187,10 @@ type
                        ioAcknowledge, ioMemoryParityError, ioIllegalRegSize,
                        ioGatewayUnavailable, ioDeviceGatewayFailedToRespond,
                        ioReadOnlyProtocol, ioCommPortClosed, ioNullCommPort,
-                       ioConnectPLCFailed, ioAdapterInitFail, ioNullTagBlock);
+                       ioConnectPLCFailed, ioAdapterInitFail, ioNullTagBlock,
+                       ioAuthError);
 
-  TProtocolIOResultHelper = type helper to TProtocolIOResult
+  TProtocolIOResultHelper = type helper for TProtocolIOResult
     function ToString: string;
   end;  
 
@@ -197,7 +200,7 @@ type
   resultado de uma solicitação e os respectivos valores.    
   @param(ReqID LongWord: Identificador de requisição ScanRead/ScanWrite.)
   @param(Values TArrayOfDouble: Array com os valores lidos/escritos.)
-  @param(ValuesTimeStamp TDateTime: Data/Hora em que esses valores foram lidos/escritos.)
+  @param(ValuesTimeStamp QWord: Informacao de clock monotonico do momento que esses valores foram lidos/escritos.)
   @param(TagCommand TTagCommand: Tipo de comando.)
   @param(LastResult TProtocolIOResult: Resultado do driver ao processar o pedido.)
   @param(Offset Cardinal: Posição dentro do bloco onde os valores começam.)
@@ -208,13 +211,13 @@ type
   of an request and theirs values.
   @param(ReqID LongWord: The ScanRead/ScanWrite request id.)
   @param(Values TArrayOfDouble: Array with the values read/written.)
-  @param(ValuesTimeStamp TDateTime: Date/Time when these values are read/written.)
+  @param(ValuesTimeStamp QWord: Clock monotonic when these values are read/written.)
   @param(TagCommand TTagCommand: Command type.)
   @param(LastResult TProtocolIOResult: I/O result after process this request.)
   @param(Offset Cardinal: Block Offset.)
   }
   {$ENDIF}
-  TTagCommandCallBack = procedure(const ReqID:LongWord; Values:TArrayOfDouble; ValuesTimeStamp:TDateTime; TagCommand:TTagCommand; LastResult:TProtocolIOResult; OffSet:LongInt) of object;
+  TTagCommandCallBack = procedure(const ReqID:LongWord; Values:TArrayOfDouble; ValuesTimeStamp:QWord; TagCommand:TTagCommand; LastResult:TProtocolIOResult; OffSet:LongInt) of object;
 
   {$IFDEF PORTUGUES}
   {:
@@ -358,7 +361,7 @@ type
     {$ENDIF}
     procedure BuildTagRec(out tr:TTagRec; Count, OffSet:LongInt);
 
-    function GetLastUpdateTimestamp:TDateTime;
+    function GetLastUpdateTimestamp:QWord;
 
     function GetUpdateTime:Int64;
   end;
@@ -613,6 +616,13 @@ type
     PGUID:AnsiString;
 
     {$IFDEF PORTUGUES}
+    //: Armazena o nome da variável CSV de origem (ex.: importação H5U).
+    {$ELSE}
+    //: Stores the source CSV variable name (e.g. H5U import) for traceability.
+    {$ENDIF}
+    PCSVVariableName:AnsiString;
+
+    {$IFDEF PORTUGUES}
     //: Primeira atualização do tag?
     {$ELSE}
     //: First tag update? so fires
@@ -660,6 +670,20 @@ type
     //: Notifies when the tag value changes.
     {$ENDIF}
     procedure NotifyChange;
+
+    {$IFDEF PORTUGUES}
+    //: Valor do tag como texto, nas mensagens de log de mudanca de valor. Vazio na classe base.
+    {$ELSE}
+    //: The tag value as text, in the value change log messages. Empty in the base class.
+    {$ENDIF}
+    function GetLogValueText:AnsiString; virtual;
+
+    {$IFDEF PORTUGUES}
+    //: Publica que um evento do tag vai ser disparado (lcEvent, llTrace).
+    {$ELSE}
+    //: Posts that an event of the tag is about to be fired (lcEvent, llTrace).
+    {$ENDIF}
+    procedure LogEvent(const EventName:String);
 
 
     {$IFDEF PORTUGUES}
@@ -850,6 +874,16 @@ type
     property LongAddress:AnsiString read PPath;
 
     {$IFDEF PORTUGUES}
+    {: Nome da variável do arquivo CSV de origem deste tag, quando importado
+       por um assistente (ex.: H5U AutoShop). Beta. }
+    {$ELSE}
+    {: Source CSV variable name of this tag when created by an import wizard
+       (e.g. H5U AutoShop). Purely informational; keeps the original name so
+       the tag can be traced back to the PLC variable. }
+    {$ENDIF}
+    property CSVVariableName:AnsiString read PCSVVariableName write PCSVVariableName;
+
+    {$IFDEF PORTUGUES}
     //: Evento chamado quando uma leitura do tag tem exito.
     {$ELSE}
     //: Event called to notify when a successful read occurs.
@@ -940,7 +974,7 @@ type
 
   TScanUpdateRec = record
     CallBack:TTagCommandCallBack;
-    ValueTimeStamp:TDateTime;
+    ClkMonotonicTStamp:QWord;
     LastResult:TProtocolIOResult;
     Values:TArrayOfDouble;
   end;
@@ -953,7 +987,7 @@ type
 
 implementation
 
-uses syncobjs;
+uses syncobjs, TypInfo, pscadalog;
 
 function TagSizeInBits(const TagType: TTagType; const pttDefaultSize: Integer
   ): Integer;
@@ -1074,7 +1108,14 @@ destructor TTag.Destroy;
 var
   c:LongInt;
 begin
-  for c := 0 to high(FTagRemovalNotificationList) do
+  //avisar um ouvinte pode faze-lo largar os seus ganchos neste tag, e largar
+  //encurta esta mesma lista - do fim para o comeco nenhum ouvinte fica para
+  //tras. E' o que RemoveAllHandlersFromObject faz, logo abaixo, nas seis listas.
+  //notifying a listener may make it drop its handlers on this tag, and
+  //dropping shrinks this very list - walking backwards leaves no listener
+  //behind. It is what RemoveAllHandlersFromObject does, just below, on all six
+  //lists.
+  for c := high(FTagRemovalNotificationList) downto 0 do
     FTagRemovalNotificationList[c](Self);
 
   SetLength(FReadOKNotificationList,0);
@@ -1221,16 +1262,38 @@ begin
   NotifyChange;
 end;
 
+function TTag.GetLogValueText:AnsiString;
+begin
+  Result := '';
+end;
+
+procedure TTag.LogEvent(const EventName:String);
+begin
+  if PSLogWants(lcEvent, llTrace) then
+    PSLog(Self, lcEvent, llTrace, EventName);
+end;
+
 procedure TTag.NotifyChange;
 var
   c:LongInt;
+  v:String;
 begin
+  if PSLogWants(lcTag, llTrace) then begin
+    v := GetLogValueText;
+    if v<>'' then
+      PSLog(Self, lcTag, llTrace, 'value changed: '+v)
+    else
+      PSLog(Self, lcTag, llTrace, 'value changed');
+  end;
+
   //notifica a mudanca antes de notificar os
   //demais controles.
   //
   // Notify the change before notify the dependent objects.
-  if Assigned(POnValueChangeFirst) then
+  if Assigned(POnValueChangeFirst) then begin
+    LogEvent('OnValueChangeFirst');
     POnValueChangeFirst(Self);
+  end;
 
   //notifica controles e objetos dependentes
   //
@@ -1242,8 +1305,10 @@ begin
   //notificação de mudanca após notificar os controles.
   //
   //Notify the change after notify the dependent objects.
-  if Assigned(POnValueChangeLast) then
+  if Assigned(POnValueChangeLast) then begin
+    LogEvent('OnValueChange');
     POnValueChangeLast(Self);
+  end;
 
   if Assigned(POnAsyncValueChange) and Assigned(FQueuedData) then begin
     FQueuedData.Add(GetValueChangeData);
@@ -1259,6 +1324,8 @@ begin
     FUserData:=FQueuedData.First;
     try
       FQueuedData.Remove(FUserData);
+      if Assigned(POnAsyncValueChange) then
+        LogEvent('OnAsyncValueChange');
       AsyncNotifyChange(Pointer(FUserData));
     finally
       ReleaseChangeData(Pointer(FUserData));
@@ -1288,8 +1355,10 @@ begin
   for c:=0 to high(FReadOKNotificationList) do
     FReadOKNotificationList[c](Self);
 
-  if Assigned(POnReadOk) then
+  if Assigned(POnReadOk) then begin
+    LogEvent('OnReadOk');
     POnReadOk(self)
+  end;
 end;
 
 procedure TTag.NotifyReadFault;
@@ -1299,15 +1368,19 @@ begin
   for c:=0 to high(FReadFaultNotificationList) do
     FReadFaultNotificationList[c](self);
 
-  if Assigned(POnReadFail) then
+  if Assigned(POnReadFail) then begin
+    LogEvent('OnReadFail');
     POnReadFail(self)
+  end;
 end;
 
 procedure TTag.NotifyUpdate;
 begin
   try
-    if Assigned(POnUpdate) then
+    if Assigned(POnUpdate) then begin
+      LogEvent('OnUpdate');
       POnUpdate(self)
+    end;
   finally
   end;
 end;
@@ -1319,8 +1392,10 @@ begin
   for c:=0 to high(FWriteOKNotificationList) do
     FWriteOKNotificationList[c](Self);
 
-  if Assigned(POnWriteOk) then
+  if Assigned(POnWriteOk) then begin
+    LogEvent('OnWriteOk');
     POnWriteOk(self)
+  end;
 end;
 
 procedure TTag.NotifyWriteFault;
@@ -1330,8 +1405,10 @@ begin
   for c:=0 to high(FWriteFaultNotificationList) do
     FWriteFaultNotificationList[c](Self);
 
-  if Assigned(POnWriteFail) then
+  if Assigned(POnWriteFail) then begin
+    LogEvent('OnWriteFail');
     POnWriteFail(self)
+  end;
 end;
 
 procedure TTag.IncCommReadOK(value:Cardinal);

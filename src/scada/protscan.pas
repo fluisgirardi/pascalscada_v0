@@ -49,6 +49,7 @@ type
 
     FDoScanRead:TScanReadProc;
     FDoScanWrite:TScanWriteProc;
+    FDoScanMultiWrite:TScanMultiWriteProc;
 
     FMinScan:Cardinal;
     FSpool:TMessageSpool;
@@ -97,6 +98,21 @@ type
     }
     {$ENDIF}
     procedure ScanWrite(SWPkg:PScanReqRec);
+
+    {$IFDEF PORTUGUES}
+    {:
+    Solicita um lote de escritas por scan para a thread do driver de protocolo: o lote e'
+    atendido de uma vez (OnDoScanMultiWrite) e depois cada pedido segue como uma escrita
+    por scan comum. A thread passa a ser a dona de SWPkg e dos pedidos que ele contem.
+    }
+    {$ELSE}
+    {:
+    Put a batch of scan writes to be processed by the protocol driver thread: the batch is
+    served at once (OnDoScanMultiWrite) and then each request goes on as an ordinary scan
+    write. The thread becomes the owner of SWPkg and of the requests it holds.
+    }
+    {$ENDIF}
+    procedure ScanMultiWrite(SWPkg:PScanMultiReqRec);
 
     {$IFDEF PORTUGUES}
     {:
@@ -152,6 +168,19 @@ type
     property OnDoScanWrite:TScanWriteProc read FDoScanWrite write FDoScanWrite;
 
     {$IFDEF PORTUGUES}
+    {:
+    Evento chamado para executar um lote de escritas por scan.
+    @seealso(TScanMultiWriteProc)
+    }
+    {$ELSE}
+    {:
+    Event called to execute a batch of scan writes.
+    @seealso(TScanMultiWriteProc)
+    }
+    {$ENDIF}
+    property OnDoScanMultiWrite:TScanMultiWriteProc read FDoScanMultiWrite write FDoScanMultiWrite;
+
+    {$IFDEF PORTUGUES}
     //: Evento chamado para realizar a leitura de valoes de um tag.
     {$ELSE}
     //: Event called to execute a single scan read.
@@ -162,7 +191,7 @@ type
 
 implementation
 
-uses hsstrings, pascalScadaMTPCPU{$IFDEF FDEBUG}, LCLProc{$ENDIF};
+uses pascalScadaMTPCPU, pscadalog{$IFDEF FDEBUG}, LCLProc{$ENDIF};
 
 ////////////////////////////////////////////////////////////////////////////////
 //                   inicio das declarações da TScanThread
@@ -180,9 +209,26 @@ begin
 end;
 
 destructor TScanThread.Destroy;
+var
+  PMsg:TMSMsg;
+  multi:PScanMultiReqRec;
+  i:LongInt;
 begin
   Terminate;
   FreeAndNil(FWaitToWrite);
+  //requests still queued (posted while the driver was going away) die with the thread
+  if FSpool<>nil then
+    while FSpool.PeekMessage(PMsg, PSM_TAGSCANWRITE, PSM_TAGSCANMULTIWRITE, true) do
+      case PMsg.MsgID of
+        PSM_TAGSCANWRITE, PSM_SINGLESCANREAD:
+          Dispose(PScanReqRec(PMsg.wParam));
+        PSM_TAGSCANMULTIWRITE: begin
+          multi:=PScanMultiReqRec(PMsg.wParam);
+          for i:=0 to High(multi^.Requests) do
+            Dispose(multi^.Requests[i]);
+          Dispose(multi);
+        end;
+      end;
   FreeAndNil(FSpool);
   inherited Destroy;
 end;
@@ -201,6 +247,9 @@ begin
       if NeedSleep<0 then
         CrossThreadSwitch;
     except
+      //the scan goes on as before, but the failure is no longer silent
+      on E: Exception do
+        Log(lcScan, llError, Format('scan read raised %s: %s', [E.ClassName, E.Message]));
       //on E: Exception do begin
       //  {$IFDEF FDEBUG}
       //  DebugLn('TScanThread.Execute::' + e.Message);
@@ -220,9 +269,35 @@ procedure TScanThread.CheckScanWriteCmd;
 var
   PMsg:TMSMsg;
   pkg:PScanReqRec;
+  multi:PScanMultiReqRec;
+  i:LongInt;
 begin
-  while (not Terminated) and FSpool.PeekMessage(PMsg,PSM_TAGSCANWRITE,PSM_SINGLESCANREAD,true) do begin
+  while (not Terminated) and FSpool.PeekMessage(PMsg,PSM_TAGSCANWRITE,PSM_TAGSCANMULTIWRITE,true) do begin
     case PMsg.MsgID of
+      PSM_TAGSCANMULTIWRITE: begin
+        multi := PScanMultiReqRec(PMsg.wParam);
+        if Assigned(FDoScanMultiWrite) then begin
+          FWaitToWrite.WaitFor(1);
+          FWaitToWrite.ResetEvent;
+          try
+            FDoScanMultiWrite(multi^.Requests);
+          except
+            //whoever asked still has to be answered (each request carries its own result)
+            on E: Exception do
+              Log(lcScan, llError, Format('multiple write raised %s: %s', [E.ClassName, E.Message]));
+          end;
+        end;
+        //each request now goes on exactly like a single scan write: with an updater it takes
+        //the record and releases it, with none it is released here
+        for i:=0 to High(multi^.Requests) do
+          if Assigned(FDoScanMultiWrite) and (PScanUpdater<>nil) then
+            PScanUpdater.ScanRequestCallBack(multi^.Requests[i])
+          else
+            Dispose(multi^.Requests[i]);
+        SetLength(multi^.Requests, 0);
+        Dispose(multi);
+      end;
+
       PSM_SINGLESCANREAD: begin
         if Assigned(FDoSingleScanRead) then begin
           FWaitToWrite.WaitFor(1); //TODO -oFabio: Why we should wait 1ms?
@@ -232,8 +307,16 @@ begin
 
           pkg^.RequestResult := FDoSingleScanRead(pkg^.Tag, pkg^.Values);
 
+          //o registro e' de quem pediu e passa a ser da thread: se ha' um
+          //atualizador, ele o leva e o libera; se nao ha', libera-se aqui -
+          //senao cada pedido atendido ficava para tras.
+          //the record is the requester's and becomes the thread's: with an
+          //updater, it takes it and releases it; with none, it is released
+          //here - or every served request was left behind.
           if PScanUpdater<>nil then
-            PScanUpdater.ScanRequestCallBack(pkg, false);
+            PScanUpdater.ScanRequestCallBack(pkg, false)
+          else
+            Dispose(pkg);
         end else                            
           Dispose(PScanReqRec(PMsg.wParam));
       end;
@@ -248,7 +331,9 @@ begin
           pkg^.RequestResult := FDoScanWrite(pkg^.Tag,pkg^.Values);
 
           if PScanUpdater<>nil then
-            PScanUpdater.ScanRequestCallBack(pkg);
+            PScanUpdater.ScanRequestCallBack(pkg)
+          else
+            Dispose(pkg);
         end else
           Dispose(PScanReqRec(PMsg.wParam));
       end;
@@ -271,6 +356,14 @@ begin
   //envia a mensagem
   //sends the message.
   FSpool.PostMessage(PSM_TAGSCANWRITE,SWPkg,nil,true);
+  FWaitToWrite.SetEvent;
+end;
+
+procedure TScanThread.ScanMultiWrite(SWPkg: PScanMultiReqRec);
+begin
+  WaitLoopStarts;
+
+  FSpool.PostMessage(PSM_TAGSCANMULTIWRITE,SWPkg,nil,true);
   FWaitToWrite.SetEvent;
 end;
 

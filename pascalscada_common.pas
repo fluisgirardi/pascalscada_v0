@@ -8,8 +8,9 @@ unit pascalscada_common;
 interface
 
 uses
-  crossdatetime, CrossEvent, hsstrings, hsutils, MessageSpool, 
-  pascalScadaMTPCPU, pscada_common, pscommontypes, pSCADAVersion, crossthreads;
+  CrossEvent, hsstrings, hsutils, MessageSpool, pascalScadaMTPCPU, 
+  pscada_common, pscommontypes, pSCADAVersion, crossthreads, PropValueParsing, 
+  pscadalog;
 
 implementation
 

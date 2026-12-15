@@ -68,6 +68,9 @@ type
 
     FOldWidth, FOldHeight:Integer;
 
+    //: @exclude
+    FSimulateAppShutdown: Boolean;
+
     function  IsControlArea(X,Y:Integer):Boolean; virtual;
     procedure ForwardMouseMessage(var Message:TLMMouse); virtual;
 
@@ -118,6 +121,22 @@ type
     property BorderColor:TColor read FBorderColor write SetBorderColor default clBlack;
     property BorderWidth:Integer read FBorderWidth write SetBorderWidth default 1;
     property BodyColor:TColor read FBodyColor write SetBodyColor default clSilver;
+    {$IFDEF PORTUGUES}
+    //: simula, so' para testes automatizados, a janela de encerramento do
+    //: app que callbacks enfileirados via Application.QueueAsyncCall
+    //: precisam detectar (Application.Terminated nao tem setter publico, e
+    //: TApplication.SetFlags filtra e so' deixa AppNoExceptionMessages
+    //: passar por Application.Flags:=...). Fica falso o tempo todo fora de
+    //: teste.
+    {$ELSE}
+    //: simulates, for automated tests only, the app-shutdown window that
+    //: callbacks queued via Application.QueueAsyncCall need to detect
+    //: (Application.Terminated has no public setter, and
+    //: TApplication.SetFlags filters and only lets AppNoExceptionMessages
+    //: through Application.Flags:=...). Stays false at all times outside of
+    //: tests.
+    {$ENDIF}
+    property SimulateAppShutdown: Boolean read FSimulateAppShutdown write FSimulateAppShutdown;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -220,8 +239,6 @@ begin
     ClientPoint.y:=Message.YPos;
     GlobalPoint:=ClientToScreen(ClientPoint);
     ClientPoint:=ClientToParent(ClientPoint);
-    if (Name='LinhaCondensado') then
-      aControl:=nil;
 
     aControl:= Parent.ControlAtPos(ClientPoint, false, true);
     repeat
@@ -1020,6 +1037,17 @@ begin
   FBorderWidth:=1;
   FControlArea:=TBGRABitmap.Create;
   FIsEnabled:=true;
+  //sem codigo de seguranca ninguem barra o controle. Comecando em falso, o
+  //primeiro Enabled:=true de um controle criado por codigo - ou o repasse de
+  //um clique, que desabilita e reabilita - o deixava desabilitado: o E logico
+  //com a seguranca dava falso. Quem carrega de um .lfm nunca viu isso porque
+  //o Loaded pergunta ao gerenciador e acerta a flag.
+  //with no security code nobody bars the control. Starting at false, the
+  //first Enabled:=true of a control created by code - or the forwarding of a
+  //click, which disables and re-enables - left it disabled: the logical AND
+  //with security gave false. Whatever loads from a .lfm never saw it because
+  //Loaded asks the manager and sets the flag.
+  FIsEnabledBySecurity:=true;
   FOldHeight:=0;
   FOldWidth:=0;
 end;

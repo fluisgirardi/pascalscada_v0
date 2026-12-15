@@ -39,7 +39,7 @@ type
     procedure CustomizedUserManagement1CanAccess(securityCode: String;
       var CanAccess: Boolean);
     procedure CustomizedUserManagement1CheckUserAndPass(user, pass: String;
-      var ValidUser: Boolean);
+      out aUID: Integer; var ValidUser: Boolean; LoginAction: Boolean);
     procedure CustomizedUserManagement1GetUserLogin(var UserInfo: String);
     procedure CustomizedUserManagement1Logout(Sender: TObject);
     procedure FormCreate(Sender: TObject);
@@ -59,12 +59,16 @@ implementation
 { TForm1 }
 
 procedure TForm1.CustomizedUserManagement1CheckUserAndPass(user, pass: String;
-  var ValidUser: Boolean);
+  out aUID: Integer; var ValidUser: Boolean; LoginAction: Boolean);
 begin
   //check the user login and password
   ValidUser:=(((user='fabio') and (pass='123')) or ((user='user') and (pass='321')) or ((user='root') and (pass='333')));
+  aUID:=-1;
   if ValidUser then
+  begin
     LastValidUser:=user;
+    aUID:=0;
+  end;
 end;
 
 procedure TForm1.CustomizedUserManagement1GetUserLogin(var UserInfo: String);
@@ -92,7 +96,7 @@ procedure TForm1.CustomizedUserManagement1CanAccess(securityCode: String;
 begin
   //check if the current user can access the securityCode
   CanAccess :=((LastValidUser='fabio') and (securityCode='autorizacao1')) or
-              ((LastValidUser='user') and (securityCode='autorizacao2')) or
+              ((LastValidUser='user') and (securityCode='autorizacao1')) or
               ((LastValidUser='root') and ((securityCode='autorizacao1') or (securityCode='autorizacao2')));
 end;
 

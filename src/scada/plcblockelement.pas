@@ -45,6 +45,9 @@ type
   @seealso(TPLCBlock)
   }
   {$ENDIF}
+
+  { TPLCBlockElement }
+
   TPLCBlockElement = class(TPLCNumberMappable, ITagInterface, ITagNumeric)
   protected
     PBlock:TPLCBlock;
@@ -62,7 +65,7 @@ type
     function  GetVariantValue:Variant;
     procedure SetVariantValue(V:Variant);
     function  IsValidValue(aValue:Variant):Boolean;
-    function  GetValueTimestamp:TDatetime;
+    function  GetClockMonotonicTimestamp:QWord;
 
     procedure WriteFaultCallback(Sender:TObject); virtual;
     procedure TagChangeCallback(Sender:TObject); virtual;
@@ -247,9 +250,9 @@ begin
              VarIsType(aValue, varboolean);
 end;
 
-function TPLCBlockElement.GetValueTimestamp:TDatetime;
+function TPLCBlockElement.GetClockMonotonicTimestamp: QWord;
 begin
-   Result := PValueTimeStamp;
+   Result := PClockMonotonicTimeStamp;
 end;
 
 procedure TPLCBlockElement.SetValueRaw(aValue:Double);
@@ -258,8 +261,16 @@ begin
     PBlock.ValueRaw[PIndex] := aValue;
     PValueRaw := aValue;
   end else
-    if PValueRaw<>Value then begin
-      PValueRaw:=Value;
+    //sem bloco, o valor fica aqui mesmo. Usava a propriedade Value no lugar do
+    //parametro: Value le de volta o proprio PValueRaw, entao a comparacao era
+    //sempre falsa, o campo era atribuido a ele mesmo e o valor que chegou se
+    //perdia - junto com o aviso de mudanca.
+    //with no block the value stays here. It used the Value property instead of
+    //the parameter: Value reads PValueRaw back, so the test was always false,
+    //the field was assigned to itself and the incoming value was lost - along
+    //with the change notification.
+    if PValueRaw<>aValue then begin
+      PValueRaw:=aValue;
       NotifyChange;
     end;
 end;
@@ -299,9 +310,12 @@ var
   notify:Boolean;
 begin
   if Assigned(PBlock) then begin
-    notify := (PValueRaw<>PBlock.ValueRaw[PIndex]) or (IsNan(PBlock.ValueRaw[PIndex]) and (not IsNan(PValueRaw)));
+    //NaN<>NaN e' sempre verdadeiro, ver TPLCStructItem.GetValueRaw.
+    //NaN<>NaN is always true, see TPLCStructItem.GetValueRaw.
+    notify := (IsNan(PBlock.ValueRaw[PIndex])<>IsNan(PValueRaw)) or
+              ((not IsNan(PValueRaw)) and (PValueRaw<>PBlock.ValueRaw[PIndex]));
     PValueRaw := PBlock.ValueRaw[PIndex];
-    PValueTimeStamp := PBlock.ValueTimestamp;
+    PClockMonotonicTimeStamp := PBlock.ClockMonotonicTimeStamp;
 
     if notify or PFirstUpdate then begin
       PFirstUpdate:=false;
@@ -315,9 +329,12 @@ var
   notify:Boolean;
 begin
   if Assigned(PBlock) then begin
-    notify := (PValueRaw<>PBlock.ValueRaw[PIndex]) or (IsNan(PBlock.ValueRaw[PIndex]) and (not IsNan(PValueRaw)));
+    //NaN<>NaN e' sempre verdadeiro, ver TPLCStructItem.GetValueRaw.
+    //NaN<>NaN is always true, see TPLCStructItem.GetValueRaw.
+    notify := (IsNan(PBlock.ValueRaw[PIndex])<>IsNan(PValueRaw)) or
+              ((not IsNan(PValueRaw)) and (PValueRaw<>PBlock.ValueRaw[PIndex]));
     PValueRaw := PBlock.ValueRaw[PIndex];
-    PValueTimeStamp := PBlock.ValueTimestamp;
+    PClockMonotonicTimeStamp := PBlock.ClockMonotonicTimeStamp;
 
     if notify or PFirstUpdate then begin
       PFirstUpdate:=false;

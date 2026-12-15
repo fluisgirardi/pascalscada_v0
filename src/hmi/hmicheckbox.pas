@@ -57,6 +57,8 @@ type
     FOtherValues:TOtherValues;
 
     FSecurityCode:UTF8String;
+    //: @exclude
+    FSimulateAppShutdown: Boolean;
     procedure SetSecurityCode(sc:UTF8String);
 
     function  GetTagValue:Double;
@@ -123,8 +125,9 @@ type
     //: @exclude
     procedure UpdateTagValue;
 
-    procedure Click; override;
     procedure Loaded; override;
+    //: @exclude
+    property SimulateAppShutdown: Boolean read FSimulateAppShutdown write FSimulateAppShutdown;
   public
     //: @exclude
     constructor Create(AOwner:TComponent); override;
@@ -471,7 +474,7 @@ type
 
 implementation
 
-uses hsstrings, ControlSecurityManager, Forms;
+uses math, hsstrings, ControlSecurityManager, Forms;
 
 constructor THMICheckBox.Create(AOwner:TComponent);
 begin
@@ -495,6 +498,9 @@ begin
   inherited AllowGrayed := false;
 
   FIsEnabled:=true;
+  //: @seealso(THMIBasicControl.Create) sobre a flag de seguranca nascer verdadeira
+  //: @seealso(THMIBasicControl.Create) on the security flag being born true
+  FIsEnabledBySecurity:=true;
   FFontFalse  := TFont.Create;
   FFontFalse.OnChange := @FontChange;
   FFontTrue   := TFont.Create;
@@ -538,7 +544,26 @@ end;
 
 procedure THMICheckBox.RefreshCheckBox(Data: PtrInt);
 begin
-  if ([csReading, csLoading, csDestroying]*ComponentState<>[]) or (FTag=nil) then begin
+  //ver THMIAnimation.RefreshAnimation (hmianimation.pas) para o padrao
+  //deste guard: uma chamada enfileirada via Application.QueueAsyncCall pode
+  //so' ser atendida durante o encerramento do app.
+  //see THMIAnimation.RefreshAnimation (hmianimation.pas) for the pattern
+  //behind this guard: a call queued via Application.QueueAsyncCall may only
+  //get handled during app shutdown.
+  if FSimulateAppShutdown or Application.Terminated or (AppDoNotCallAsyncQueue in Application.Flags) then exit;
+
+  if ([csReading, csLoading, csDestroying]*ComponentState<>[]) then begin
+    exit;
+  end;
+
+  if FTag=nil then begin
+    //sem tag nao ha' leitura: Infinity nao e' nem o valor de marcado nem o de
+    //desmarcado, entao a caixa cai no tratamento de OtherValues - que e'
+    //exatamente "esse valor nao e' nenhum dos dois".
+    //with no tag there is no reading: Infinity is neither the checked nor the
+    //unchecked value, so the box falls into the OtherValues handling - which
+    //is exactly "this value is neither of the two".
+    RefreshTagValue(Infinity);
     exit;
   end;
 
@@ -572,9 +597,9 @@ begin
     t.AddTagChangeHandler(@TagChangeCallBack);
     t.AddRemoveTagHandler(@RemoveTagCallBack);
     FTag := t;
-    RefreshTagValue(GetTagValue);
   end;
   FTag := t;
+  RefreshCheckBox(0);
 end;
 
 function  THMICheckBox.GetHMITag:TPLCTag;
@@ -607,39 +632,44 @@ end;
 
 procedure THMICheckBox.RefreshTagValue(x:Double);
 begin
-  if x=FValueTrue then begin
-    inherited State := cbChecked;
-    inherited Font.Assign(FFontTrue);
-    inherited Color := FColorTrue;
-    inherited Caption := FCaptionTrue;
-  end else begin
-    if x=FValueFalse then begin
-      inherited State := cbUnchecked;
-      inherited Font.Assign(FFontFalse);
-      inherited Color := FColorFalse;
-      inherited Caption := FCaptionFalse;
+  Updating;
+  try
+    if x=FValueTrue then begin
+      inherited State := cbChecked;
+      inherited Font.Assign(FFontTrue);
+      inherited Color := FColorTrue;
+      inherited Caption := FCaptionTrue;
     end else begin
-      case FOtherValues of
-        isChecked: begin
-          inherited State := cbChecked;
-          inherited Font.Assign(FFontTrue);
-          inherited Color := FColorTrue;
-          inherited Caption := FCaptionTrue;
-        end;
-        isUnchecked: begin
-          inherited State := cbUnchecked;
-          inherited Font.Assign(FFontFalse);
-          inherited Color := FColorFalse;
-          inherited Caption := FCaptionFalse;
-        end;
-        IsGrayed: begin
-          inherited State := cbGrayed;
-          inherited Font.Assign(FFontGrayed);
-          inherited Color := FColorGrayed;
-          inherited Caption := FCaptionGrayed;
+      if x=FValueFalse then begin
+        inherited State := cbUnchecked;
+        inherited Font.Assign(FFontFalse);
+        inherited Color := FColorFalse;
+        inherited Caption := FCaptionFalse;
+      end else begin
+        case FOtherValues of
+          isChecked: begin
+            inherited State := cbChecked;
+            inherited Font.Assign(FFontTrue);
+            inherited Color := FColorTrue;
+            inherited Caption := FCaptionTrue;
+          end;
+          isUnchecked: begin
+            inherited State := cbUnchecked;
+            inherited Font.Assign(FFontFalse);
+            inherited Color := FColorFalse;
+            inherited Caption := FCaptionFalse;
+          end;
+          IsGrayed: begin
+            inherited State := cbGrayed;
+            inherited Font.Assign(FFontGrayed);
+            inherited Color := FColorGrayed;
+            inherited Caption := FCaptionGrayed;
+          end;
         end;
       end;
     end;
+  finally
+    Updated;
   end;
 end;
 
@@ -647,7 +677,7 @@ procedure THMICheckBox.SetWriteTrue(v:Boolean);
 begin
   if (inherited GetChecked) and v then begin
     if (FTag<>nil) AND Supports(FTag, ITagNumeric) then
-      (FTag as ITagNumeric).Value:=FValueTrue;
+      HMIWriteTagNumber(Self, FTag, FValueTrue);
   end;
   FWriteTrue := v
 end;
@@ -656,7 +686,7 @@ procedure THMICheckBox.SetWriteFalse(v:Boolean);
 begin
   if (not (inherited GetChecked)) and v then begin
     if (FTag<>nil) AND Supports(FTag, ITagNumeric) then
-      (FTag as ITagNumeric).Value:=FValueFalse;
+      HMIWriteTagNumber(Self, FTag, FValueFalse);
   end;
   FWriteFalse := v
 end;
@@ -673,7 +703,7 @@ begin
 
   if (v<>FValueTrue) and ((FTag<>nil) and Supports(FTag, ITagNumeric))then begin
     if GetChecked and FWriteTrue then begin
-      (FTag as ITagNumeric).Value:=v;
+      HMIWriteTagNumber(Self, FTag, v);
     end;
   end;
   FValueTrue := v;
@@ -691,7 +721,7 @@ begin
 
   if (v<>FValueFalse) and ((FTag<>nil) and Supports(FTag, ITagNumeric)) then begin
     if (not GetChecked) and FWriteFalse then begin
-      (FTag as ITagNumeric).Value:=v;
+      HMIWriteTagNumber(Self, FTag, v);
     end;
   end;
 
@@ -708,8 +738,10 @@ end;
 
 procedure THMICheckBox.SetChecked(Value: Boolean);
 begin
+  //o inherited ja passa pelo EditingDone, que chama o UpdateTagValue; chamar
+  //aqui de novo mandava o valor duas vezes para o tag e pedia confirmacao
+  //duas vezes ao operador
   inherited SetChecked(Value);
-  UpdateTagValue;
 end;
 
 procedure THMICheckBox.UpdateTagValue;
@@ -721,10 +753,15 @@ procedure THMICheckBox.UpdateTagValue;
 
   function SendIt(avalue:Double):Boolean;
   begin
+    //SendIt e' parametro var: sem o valor inicial, um manipulador que
+    //nao atribua - ou que so' atribua em alguns ramos - deixa a decisao
+    //de escrever no CLP por conta do lixo da pilha.
+    //SendIt is a var parameter: with no initial value, a handler that
+    //does not assign it - or assigns it on some branches only - leaves the
+    //decision of writing to the PLC up to stack garbage.
+    Result:=true;
     if Assigned(FBeforeSendValueToTag) then
-      FBeforeSendValueToTag(Self,avalue,Result)
-    else
-      Result:=true;
+      FBeforeSendValueToTag(Self,avalue,Result);
   end;
 begin
   if (csReading in ComponentState) or (csLoading in ComponentState) or (FTag=nil) then
@@ -733,23 +770,15 @@ begin
   if ((FTag<>nil) and Supports(FTag, ITagNumeric)) then
     if State=cbChecked then begin
       if FWriteTrue and SendIt(FValueTrue) then begin
-        (FTag as ITagNumeric).Value := FValueTrue;
+        HMIWriteTagNumber(Self, FTag, FValueTrue);
         DoAfterSendValue(FValueTrue);
       end;
     end else begin
       if FWriteFalse and SendIt(FValueFalse) then begin
-        (FTag as ITagNumeric).Value := FValueFalse;
+        HMIWriteTagNumber(Self, FTag, FValueFalse);
         DoAfterSendValue(FValueFalse);
       end;
     end;
-end;
-
-procedure THMICheckBox.Click;
-begin
-  if Name='batata' then
-    inherited Click
-  else
-    inherited Click
 end;
 
 procedure THMICheckBox.Loaded;
@@ -764,7 +793,7 @@ end;
 {$IFDEF FPC}
 procedure THMICheckBox.DoOnChange;
 begin
-  if [csLoading,csDestroying]*ComponentState<>[] then begin
+  if [csLoading,csDestroying, csUpdating]*ComponentState<>[] then begin
     exit;
   end;
 
@@ -939,8 +968,10 @@ end;
 
 procedure THMICheckBox.RemoveTagCallBack(Sender: TObject);
 begin
-  if Ftag=Sender then
+  if Ftag=Sender then begin
     FTag:=nil;
+    RefreshCheckBox(0);
+  end;
 end;
 
 end.

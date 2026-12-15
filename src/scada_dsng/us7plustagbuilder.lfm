@@ -1,0 +1,294 @@
+object frmS7PlusTagBuilder: TfrmS7PlusTagBuilder
+  Left = 320
+  Height = 580
+  Top = 140
+  Width = 860
+  BorderIcons = [biSystemMenu]
+  Caption = 'S7CommPlus - Tag Builder'
+  ClientHeight = 580
+  ClientWidth = 860
+  Constraints.MinHeight = 480
+  Constraints.MinWidth = 700
+  OnCreate = FormCreate
+  OnDestroy = FormDestroy
+    Position = poScreenCenter
+  LCLVersion = '2.0.12.0'
+  object pnlTop: TPanel
+    Left = 0
+    Height = 152
+    Top = 0
+    Width = 860
+    Align = alTop
+    BevelOuter = bvNone
+    ClientHeight = 152
+    ClientWidth = 860
+    TabOrder = 0
+    object btnBrowse: TButton
+      Left = 8
+      Height = 27
+      Top = 8
+      Width = 200
+      Caption = 'Read the variables from the PLC'
+      OnClick = btnBrowseClick
+      TabOrder = 0
+    end
+    object chkSymbolicNames: TCheckBox
+      Left = 216
+      Height = 21
+      Top = 11
+      Width = 200
+      Caption = 'Use the DB symbolic name'
+      Checked = True
+      State = cbChecked
+      TabOrder = 1
+    end
+    object lblStatus: TLabel
+      Left = 424
+      Height = 17
+      Top = 13
+      Width = 424
+      Anchors = [akTop, akLeft, akRight]
+      AutoSize = False
+      Caption = 'Read the variables from the PLC first.'
+      ParentColor = False
+    end
+    object lblFilter: TLabel
+      Left = 8
+      Height = 17
+      Top = 46
+      Width = 40
+      Caption = 'Filter'
+      ParentColor = False
+    end
+    object edtFilter: TEdit
+      Left = 56
+      Height = 27
+      Top = 42
+      Width = 240
+      OnChange = FilterChanged
+      TabOrder = 2
+    end
+    object btnExpandAll: TButton
+      Left = 8
+      Height = 27
+      Top = 75
+      Width = 130
+      Caption = 'Expand all'
+      OnClick = btnExpandAllClick
+      TabOrder = 4
+    end
+    object btnCollapseAll: TButton
+      Left = 146
+      Height = 27
+      Top = 75
+      Width = 130
+      Caption = 'Collapse all'
+      OnClick = btnCollapseAllClick
+      TabOrder = 7
+    end
+    object chkShowSkipped: TCheckBox
+      Left = 292
+      Height = 21
+      Top = 79
+      Width = 300
+      Caption = 'Show the variables that do not become a tag'
+      OnChange = FilterChanged
+      TabOrder = 5
+    end
+    object rgMode: TRadioGroup
+      Left = 8
+      Height = 44
+      Top = 104
+      Width = 844
+      Anchors = [akTop, akLeft, akRight]
+      AutoFill = True
+      ChildSizing.LeftRightSpacing = 6
+      ChildSizing.EnlargeHorizontal = crsHomogenousChildResize
+      ChildSizing.EnlargeVertical = crsHomogenousChildResize
+      ChildSizing.ShrinkHorizontal = crsScaleChilds
+      ChildSizing.ShrinkVertical = crsScaleChilds
+      ChildSizing.Layout = cclLeftToRightThenTopToBottom
+      ChildSizing.ControlsPerLine = 4
+      ClientHeight = 24
+      ClientWidth = 840
+      Columns = 4
+      ItemIndex = 0
+      Items.Strings = (
+        'Simple tags'
+        'Arrays of simple types'
+        'Structures'
+        'Arrays of structures'
+      )
+      OnClick = rgModeClick
+      TabOrder = 8
+    end
+    object chkIncludeAreas: TCheckBox
+      Left = 600
+      Height = 21
+      Top = 79
+      Width = 250
+      Anchors = [akTop, akLeft, akRight]
+      Caption = 'Include the I, Q and M areas'
+      Checked = True
+      State = cbChecked
+      TabOrder = 6
+    end
+  end
+  object pbProgress: TProgressBar
+    Left = 0
+    Height = 16
+    Top = 152
+    Width = 860
+    Align = alTop
+    Smooth = True
+    TabOrder = 3
+    Visible = False
+  end
+  object tvTags: TTreeView
+    Left = 0
+    Height = 340
+    Top = 108
+    Width = 860
+    Align = alClient
+    ReadOnly = True
+    TabOrder = 1
+    OnExpanding = tvTagsExpanding
+    OnKeyDown = tvTagsKeyDown
+    OnMouseDown = tvTagsMouseDown
+    Options = [tvoAutoItemHeight, tvoHideSelection, tvoReadOnly, tvoRowSelect, tvoShowButtons, tvoShowLines, tvoShowRoot, tvoToolTips, tvoThemedDraw]
+  end
+  object pnlBottom: TPanel
+    Left = 0
+    Height = 160
+    Top = 420
+    Width = 860
+    Align = alBottom
+    BevelOuter = bvNone
+    ClientHeight = 160
+    ClientWidth = 860
+    TabOrder = 2
+    object chkCreateElements: TCheckBox
+      Left = 8
+      Height = 21
+      Top = 82
+      Width = 520
+      Caption = 'Also create the array elements (TPLCBlockElement)'
+      Checked = True
+      State = cbChecked
+      TabOrder = 6
+    end
+    object lblModeHint: TLabel
+      Left = 8
+      Height = 17
+      Top = 84
+      Width = 840
+      Anchors = [akTop, akLeft, akRight]
+      AutoSize = False
+      ParentColor = False
+    end
+    object btnCheckAll: TButton
+      Left = 8
+      Height = 27
+      Top = 8
+      Width = 130
+      Caption = 'Check all'
+      OnClick = btnCheckAllClick
+      TabOrder = 0
+    end
+    object btnUncheckAll: TButton
+      Left = 146
+      Height = 27
+      Top = 8
+      Width = 130
+      Caption = 'Uncheck all'
+      OnClick = btnUncheckAllClick
+      TabOrder = 1
+    end
+    object btnInvert: TButton
+      Left = 284
+      Height = 27
+      Top = 8
+      Width = 130
+      Caption = 'Invert selection'
+      OnClick = btnInvertClick
+      TabOrder = 2
+    end
+    object lblSelected: TLabel
+      Left = 424
+      Height = 17
+      Top = 13
+      Width = 424
+      Anchors = [akTop, akLeft, akRight]
+      AutoSize = False
+      Caption = '0 tag(s) selected'
+      ParentColor = False
+    end
+    object lblScan: TLabel
+      Left = 8
+      Height = 17
+      Top = 51
+      Width = 240
+      Caption = 'Update rate (ms; 0 = on change)'
+      ParentColor = False
+    end
+    object spinScan: TSpinEdit
+      Left = 250
+      Height = 27
+      Top = 47
+      Width = 100
+      MaxValue = 3600000
+      MinValue = 0
+      TabOrder = 3
+      Value = 1000
+    end
+    object lblPrefix: TLabel
+      Left = 370
+      Height = 17
+      Top = 51
+      Width = 190
+      Caption = 'Prefix of the component names'
+      ParentColor = False
+    end
+    object edtPrefix: TEdit
+      Left = 566
+      Height = 27
+      Top = 47
+      Width = 150
+      TabOrder = 4
+      Text = 'tag'
+    end
+    object pnlButtons: TPanel
+      Left = 0
+      Height = 44
+      Top = 88
+      Width = 860
+      Align = alBottom
+      BevelOuter = bvNone
+      ClientHeight = 44
+      ClientWidth = 860
+      TabOrder = 5
+      object btnOK: TButton
+        Left = 632
+        Height = 30
+        Top = 6
+        Width = 106
+        Anchors = [akTop, akRight]
+        Caption = 'Import'
+        Default = True
+        OnClick = btnOKClick
+        TabOrder = 0
+      end
+      object btnCancel: TButton
+        Left = 746
+        Height = 30
+        Top = 6
+        Width = 106
+        Anchors = [akTop, akRight]
+        Cancel = True
+        Caption = 'Cancel'
+        ModalResult = 2
+        TabOrder = 1
+      end
+    end
+  end
+end

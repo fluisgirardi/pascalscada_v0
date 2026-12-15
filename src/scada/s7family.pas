@@ -807,8 +807,8 @@ begin
       //  else
       //    Result:=1;
       //end;
-      ScanPercent1:=(MilliSecondsBetween(Now,ReqItem1^.LastUpdate)/ReqItem1^.UpdateRate);
-      ScanPercent2:=(MilliSecondsBetween(Now,ReqItem2^.LastUpdate)/ReqItem2^.UpdateRate);
+      ScanPercent1:=((GetTickCount64 - ReqItem1^.LastUpdate)/ReqItem1^.UpdateRate);
+      ScanPercent2:=((GetTickCount64 - ReqItem2^.LastUpdate)/ReqItem2^.UpdateRate);
       if ScanPercent1=ScanPercent2 then
         Result:=0
       else begin
@@ -835,11 +835,11 @@ begin
     0,3: begin
       ScanPercent1:=0;
       if Item1.UpdateRate<>0 then
-      ScanPercent1:=(MilliSecondsBetween(Now,Item1.LastUpdate)/Item1.UpdateRate);
+      ScanPercent1:=((GetTickCount64 - Item1.LastUpdate)/Item1.UpdateRate);
 
       ScanPercent2:=0;
       if Item2.UpdateRate<>0 then
-      ScanPercent2:=(MilliSecondsBetween(Now,Item2.LastUpdate)/Item2.UpdateRate);
+      ScanPercent2:=((GetTickCount64 - Item2.LastUpdate)/Item2.UpdateRate);
       if ScanPercent1=ScanPercent2 then
         Result:=0
       else begin
@@ -864,12 +864,12 @@ begin
 end;
 
 destructor TSiemensProtocolFamily.Destroy;
-var
-  c: Integer;
 begin
   inherited Destroy; //stops all drivers first.
-  for c:=0 to High(FPLCs) do
-    DeletePLC(c);
+  //DeletePLC encurta o vetor a cada chamada, entao percorrer do fim para o
+  //comeco e' a unica forma de passar por todos os CLPs.
+  while Length(FPLCs)>0 do
+    DeletePLC(High(FPLCs));
 end;
 
 function  TSiemensProtocolFamily.SizeOfTag(aTag:TTag; isWrite:Boolean; var ProtocolTagType:TProtocolTagType):BYTE;
@@ -1277,20 +1277,55 @@ begin
   p := PS7Req(@param[00]);
 
   with p^ do begin
+    //o endereco do item vai sempre em bits, EXCETO para contadores e
+    //temporizadores, onde o campo carrega o numero do elemento. Todo ramo
+    //precisa atribuir intStart: ele e' um absolute sobre uma variavel local,
+    //e deixar de atribuir manda lixo de pilha no endereco.
+    //
+    //the item address is always in bits, EXCEPT for counters and timers, where
+    //the field carries the element number. Every branch must assign intStart:
+    //it is an absolute over a local variable, and not assigning it sends stack
+    //garbage as the address.
+    //O campo de contagem do item e' em ELEMENTOS, nao em bytes - conferido
+    //contra o snap7 (Items[0].Length = NumElements, com DataSizeByte 2 para
+    //contador e temporizador) e contra o libnodave (daveReadBytes com 4 em
+    //daveCounter devolve 4 contadores, lidos de dois em dois bytes). Para as
+    //areas de byte um elemento e' um byte, mas para contador, temporizador e
+    //as analogicas do S7-200 cada elemento ocupa dois, entao o tamanho pedido
+    //em bytes precisa ser convertido - do mesmo jeito que
+    //AddParamToWriteRequest ja fazia.
+    //
+    //The item's count field is in ELEMENTS, not bytes - checked against snap7
+    //(Items[0].Length = NumElements, with DataSizeByte 2 for counter and
+    //timer) and against libnodave (daveReadBytes with 4 on daveCounter returns
+    //4 counters, read two bytes at a time). For byte areas one element is one
+    //byte, but for counters, timers and the S7-200 analog areas each element
+    //takes two, so the size requested in bytes has to be converted - the same
+    //way AddParamToWriteRequest already did.
     case iArea of
       vtS7_200_AnInput, vtS7_200_AnOutput:
-        WordLen:=4;
+        begin
+          WordLen:=4;
+          intStart:=iStart*8;
+          ReqLength:=SwapBytesInWord((iByteCount+1) div 2);
+        end;
 
       vtS7_Counter,
       vtS7_Timer,
       vtS7_200_Counter,
       vtS7_200_Timer:
-        WordLen:=iArea;
+        begin
+          WordLen:=iArea;
+          intStart:=iStart;
+          ReqLength:=SwapBytesInWord((iByteCount+1) div 2);
+        end;
       else
-        intStart:=iStart*8;
+        begin
+          intStart:=iStart*8;
+          ReqLength:=SwapBytesInWord(iByteCount);
+        end;
     end;
 
-    ReqLength   :=SwapBytesInWord(iByteCount);
     DBNumber    :=SwapBytesInWord(iDBnum);
     AreaCode    :=iArea;
     HiBytes     :=0;
@@ -1343,9 +1378,14 @@ begin
 
   with p^ do begin
     case iArea of
+      //vide AddToReadRequest: todo ramo precisa atribuir intStart, e so
+      //contador/temporizador enderecam por numero de elemento.
+      //see AddToReadRequest: every branch must assign intStart, and only
+      //counters/timers are addressed by element number.
       vtS7_200_AnInput, vtS7_200_AnOutput:
         begin
           WordLen:=4;
+          intStart:=iStart*8;
           ReqLength := SwapBytesInWord((bufferLen+1) div 2);
         end;
       vtS7_Counter,
@@ -1354,6 +1394,7 @@ begin
       vtS7_200_Timer:
         begin
           WordLen:=iArea;
+          intStart:=iStart;
           ReqLength := SwapBytesInWord((bufferLen+1) div 2);
         end;
       else
@@ -1602,13 +1643,53 @@ var
   CurValue,
   err:LongInt;
   ProtocolErrorCode:TProtocolIOResult;
+
+  //o CLP recusou o pedido inteiro (erro no cabecalho, sem parametros): marca a
+  //falha em todos os itens pedidos e os da' como atualizados. Sem isso os
+  //blocos continuavam "precisando de atualizacao", voltavam ao topo da lista
+  //a cada varredura e o mesmo pedido recusado era repetido para sempre.
+  //the PLC refused the whole request (error on the header, no parameters):
+  //marks the failure on every requested item and takes them as updated.
+  //Without it the blocks kept "needing refresh", came back to the top of the
+  //list on every scan and the same refused request was repeated forever.
+  procedure FaultTheWholeRequest;
+  var
+    r:LongInt;
+  begin
+    for r:=0 to High(ReqList) do
+      with ReqList[r] do
+        if (PLCIdx>=0) and (PLCIdx<=High(FPLCs)) then
+          case ReqType of
+            vtS7_DB:
+              if (DBIdx>=0) AND (DBIdx<=High(FPLCs[PLCIdx].DBs)) then
+                FPLCs[PLCIdx].DBs[DBIdx].DBArea.SetFault(StartAddress,Size,1,ioPLCError, true);
+            vtS7_Inputs:       FPLCs[PLCIdx].Inputs.SetFault(StartAddress,Size,1,ioPLCError, true);
+            vtS7_Outputs:      FPLCs[PLCIdx].Outputs.SetFault(StartAddress,Size,1,ioPLCError, true);
+            vtS7_200_AnInput:  FPLCs[PLCIdx].S7200AnInput.SetFault(StartAddress,Size,1,ioPLCError, true);
+            vtS7_200_AnOutput: FPLCs[PLCIdx].S7200AnOutput.SetFault(StartAddress,Size,1,ioPLCError, true);
+            vtS7_Timer:        FPLCs[PLCIdx].Timers.SetFault(StartAddress,Size,1,ioPLCError, true);
+            vtS7_Counter:      FPLCs[PLCIdx].Counters.SetFault(StartAddress,Size,1,ioPLCError, true);
+            vtS7_Flags:        FPLCs[PLCIdx].Flags.SetFault(StartAddress,Size,1,ioPLCError, true);
+            vtS7_200_SM:       FPLCs[PLCIdx].S7200SMs.SetFault(StartAddress,Size,1,ioPLCError, true);
+            vtS7_200_Timer:    FPLCs[PLCIdx].S7200Timers.SetFault(StartAddress,Size,1,ioPLCError, true);
+            vtS7_200_Counter:  FPLCs[PLCIdx].S7200Counters.SetFault(StartAddress,Size,1,ioPLCError, true);
+            vtS7_Peripheral:   FPLCs[PLCIdx].PeripheralInputs.SetFault(StartAddress,Size,1,ioPLCError, true);
+          end;
+  end;
+
 begin
   if writepkg then begin
     if not SetupPDU(pkgout, true, PDU, err) then exit;
     if (PDU.param=nil) or (PDU.param[0]<>S7FuncWrite) then exit;
   end else begin
     if not SetupPDU(pkgin, false, PDU, err) then exit;
-    if (PDU.param=nil) or (PDU.param[0]<>S7FuncRead) then exit;
+    if PDU.param=nil then begin
+      if (PPDUHeader(PDU.header)^.PDUHeadertype in [2,3]) and
+         (PPDUHeader(PDU.header)^.Error<>0) then
+        FaultTheWholeRequest;
+      exit;
+    end;
+    if PDU.param[0]<>S7FuncRead then exit;
   end;
   NumResults:=Min(PDU.param[1], Length(ReqList));
   CurResult:=0;
@@ -1929,7 +2010,6 @@ var
   EntireTagList: TS7ScanReqList;
   ReqItem, ReqItem2:TS7ScanReqItem;
   c, c2, FNextReadIn: Integer;
-  started: TDateTime;
 
   procedure pkg_initialized;
   begin
@@ -1945,7 +2025,14 @@ var
 
   function AcceptThisRequest(CPU:TS7CPU; iSize:LongInt):Boolean;
   begin
-    if ((OutgoingPDUSize+12)<CPU.MaxPDULen) AND ((IncomingPDUSize+4+iSize)<CPU.MaxPDULen) then
+    //o pacote precisa estar inicializado, senao os tamanhos estao zerados e o
+    //primeiro item passaria sem contar os cabecalhos. Uma resposta que ocupa
+    //exatamente a PDU (bloco de MaxBlockSize bytes) e' valida, dai o <=.
+    //the packet must be initialized, otherwise the sizes are zero and the
+    //first item would pass without counting the headers. An answer that takes
+    //exactly the PDU (a block of MaxBlockSize bytes) is valid, hence the <=.
+    pkg_initialized;
+    if ((OutgoingPDUSize+12)<=CPU.MaxPDULen) AND ((IncomingPDUSize+4+iSize)<=CPU.MaxPDULen) then
       Result:=true
     else
       Result:=false;
@@ -2024,7 +2111,7 @@ var
     Reset;
   end;
 
-  procedure AddToTagList(iPLC, iDB, iDBNum, iReqType, iStartAddress, iSize, UpdateRate:LongInt; LastUpdate:TDateTime; NeedUpdate:Boolean);
+  procedure AddToTagList(iPLC, iDB, iDBNum, iReqType, iStartAddress, iSize, UpdateRate:LongInt; LastUpdate:QWord; NeedUpdate:Boolean);
   var
     info:TS7ScanReqItem;
   begin
@@ -2039,7 +2126,7 @@ var
     info.UpdateRate    :=UpdateRate;
     info.NeedUpdate    :=NeedUpdate;
     info.Read          :=false;
-    info.NextUpdtInMs  := MilliSecondsBetween(now, LastUpdate); //just for debugging
+    info.NextUpdtInMs  := (GetTickCount64 - LastUpdate); //just for debugging
     info.NextUpdtInMs  := max(0, UpdateRate-info.NextUpdtInMs);
     if UpdateRate>0 then
       FMaxUpdtRate:=max(FMaxUpdtRate, UpdateRate);
@@ -2059,6 +2146,7 @@ begin
   end;
 
   NeedSleep:=ifthen(Length(FPLCs)<=0,500,-10);
+  FNextReadIn:=$7FFFFFFF;
 
   EntireTagList:=TS7ScanReqList.Create;
   try
@@ -2231,7 +2319,6 @@ begin
       end;
 
       EntireTagList.Sort(@SortGenericTagList);
-      started:=Now;
 
       RequestsPendding:=false;
       FNextReadIn:=$7FFFFFFF;
@@ -2247,6 +2334,15 @@ begin
         end;
 
         if not AcceptThisRequest(FPLCs[ReqItem.iPLC], ReqItem.iSize) then begin
+          //nem num pacote vazio o item cabe: nao ha' como le-lo, entao ele
+          //e' pulado em vez de travar a varredura (antes ele ficava sempre no
+          //topo da lista e nada mais era lido).
+          //the item does not fit even an empty packet: it cannot be read, so
+          //it is skipped instead of locking the scan (before, it stayed on top
+          //of the list forever and nothing else was read).
+          if not RequestsPendding then
+            continue;
+
           for c2:=(c+1) to EntireTagList.Count-1 do begin
             ReqItem2:=EntireTagList.Items[c2];
             if ReqItem2.Read then continue;
@@ -2281,7 +2377,7 @@ begin
       NeedSleep:=min(FMaxUpdtRate, FNextReadIn)-1; //sleep and wakeup in X-1 ms
     end;
 
-    if (PReadSomethingAlways) then
+    if (PReadSomethingAlways) and (Length(FPLCs)>0) and assigned(PCommPort) and PCommPort.ReallyActive then
       NeedSleep:=-10; //do not sleep
 
     FreeAndNil(EntireTagList);
@@ -2312,11 +2408,11 @@ begin
 
   case TagRec.ReadFunction of
     1:
-      FPLCs[plc].Inputs.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].Inputs.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
     2:
-      FPLCs[plc].Outputs.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].Outputs.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
     3:
-      FPLCs[plc].Flags.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].Flags.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
     4: begin
       if TagRec.File_DB<=0 then
         TagRec.File_DB:=1;
@@ -2330,24 +2426,24 @@ begin
 
       if not founddb then exit;
 
-      FPLCs[plc].DBs[db].DBArea.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].DBs[db].DBArea.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
     end;
     5:
-      FPLCs[plc].Counters.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].Counters.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
     6:
-      FPLCs[plc].Timers.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].Timers.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
     7:
-      FPLCs[plc].S7200SMs.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].S7200SMs.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
     8:
-      FPLCs[plc].S7200AnInput.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].S7200AnInput.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
     9:
-      FPLCs[plc].S7200AnOutput.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].S7200AnOutput.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
     10:
-      FPLCs[plc].S7200Counters.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].S7200Counters.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
     11:
-      FPLCs[plc].S7200Timers.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].S7200Timers.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
     12:
-      FPLCs[plc].PeripheralInputs.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ValuesTimestamp);
+      FPLCs[plc].PeripheralInputs.GetValues(TagRec.Address,TagRec.Size,1, values.Values, values.LastQueryResult, values.ClkMonotonicTStamp);
   end;
 end;
 
@@ -2749,6 +2845,7 @@ end;
 
 function  TSiemensProtocolFamily.GetTagInfo(tagobj:TTag):TTagRec;
 begin
+  FillByte(Result,SizeOf(Result), 0);
   if tagobj is TPLCTagNumber then begin
     with Result do begin
       Rack:=TPLCTagNumber(TagObj).PLCRack;

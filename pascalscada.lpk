@@ -30,8 +30,8 @@
     </CompilerOptions>
     <Description Value="PascalSCADA main components"/>
     <License Value="LGPL v2.1 with linking exception"/>
-    <Version Minor="7" Release="7"/>
-    <Files Count="42">
+    <Version Minor="8" Release="1"/>
+    <Files Count="128">
       <Item1>
         <Filename Value="src\scada\MelsecDriver.pas"/>
         <UnitName Value="MelsecDriver"/>
@@ -200,18 +200,366 @@
         <Filename Value="src\scada\socketserver.pas"/>
         <UnitName Value="socketserver"/>
       </Item42>
+      <Item43>
+        <Filename Value="src\scada\s7plustypes.pas"/>
+        <UnitName Value="S7PlusTypes"/>
+      </Item43>
+      <Item44>
+        <Filename Value="src\scada\s7plusvlq.pas"/>
+        <UnitName Value="S7PlusVLQ"/>
+      </Item44>
+      <Item45>
+        <Filename Value="src\scada\s7pluscodec.pas"/>
+        <UnitName Value="S7PlusCodec"/>
+      </Item45>
+      <Item46>
+        <Filename Value="src\scada\s7plusconnection.pas"/>
+        <UnitName Value="S7PlusConnection"/>
+      </Item46>
+      <Item47>
+        <Filename Value="src\scada\s7plusfamily.pas"/>
+        <UnitName Value="S7PlusFamily"/>
+      </Item47>
+      <Item48>
+        <Filename Value="src\scada\s7plusssl.pas"/>
+        <UnitName Value="S7PlusSSL"/>
+      </Item48>
+      <Item49>
+        <Filename Value="src\scada\s7plustypeinfo.pas"/>
+        <UnitName Value="S7PlusTypeInfo"/>
+      </Item49>
+      <Item50>
+        <Filename Value="src\scada\lgxdriver.pas"/>
+        <UnitName Value="LGXDriver"/>
+      </Item50>
+      <Item51>
+        <Filename Value="src\scada\s7plusharpoaesctr.pas"/>
+        <UnitName Value="S7PlusHarpoAesCtr"/>
+      </Item51>
+      <Item52>
+        <Filename Value="src\scada\s7plusharpoauth.pas"/>
+        <UnitName Value="S7PlusHarpoAuth"/>
+      </Item52>
+      <Item53>
+        <Filename Value="src\scada\s7plusharpoauthenticator.pas"/>
+        <UnitName Value="S7PlusHarpoAuthenticator"/>
+      </Item53>
+      <Item54>
+        <Filename Value="src\scada\s7plusharpobigint.pas"/>
+        <UnitName Value="S7PlusHarpoBigInt"/>
+      </Item54>
+      <Item55>
+        <Filename Value="src\scada\s7plusharpobigintx.pas"/>
+        <UnitName Value="S7PlusHarpoBigIntX"/>
+      </Item55>
+      <Item56>
+        <Filename Value="src\scada\s7plusharpoblobmeta.pas"/>
+        <UnitName Value="S7PlusHarpoBlobMeta"/>
+      </Item56>
+      <Item57>
+        <Filename Value="src\scada\s7plusharpofamily0data.pas"/>
+        <UnitName Value="S7PlusHarpoFamily0Data"/>
+      </Item57>
+      <Item58>
+        <Filename Value="src\scada\s7plusharpofamily0transforms.pas"/>
+        <UnitName Value="S7PlusHarpoFamily0Transforms"/>
+      </Item58>
+      <Item59>
+        <Filename Value="src\scada\s7plusharpofingerprint.pas"/>
+        <UnitName Value="S7PlusHarpoFingerprint"/>
+      </Item59>
+      <Item60>
+        <Filename Value="src\scada\s7plusharpohash.pas"/>
+        <UnitName Value="S7PlusHarpoHash"/>
+      </Item60>
+      <Item61>
+        <Filename Value="src\scada\s7plusharpokeyderiv.pas"/>
+        <UnitName Value="S7PlusHarpoKeyDeriv"/>
+      </Item61>
+      <Item62>
+        <Filename Value="src\scada\s7plusharpokeys.pas"/>
+        <UnitName Value="S7PlusHarpoKeys"/>
+      </Item62>
+      <Item63>
+        <Filename Value="src\scada\s7plusharpolegacyauth.pas"/>
+        <UnitName Value="S7PlusHarpoLegacyAuth"/>
+      </Item63>
+      <Item64>
+        <Filename Value="src\scada\s7plusharpolutgen.pas"/>
+        <UnitName Value="S7PlusHarpoLutGen"/>
+      </Item64>
+      <Item65>
+        <Filename Value="src\scada\s7plusharpomonolith1.pas"/>
+        <UnitName Value="S7PlusHarpoMonolith1"/>
+      </Item65>
+      <Item66>
+        <Filename Value="src\scada\s7plusharpomonolith10.pas"/>
+        <UnitName Value="S7PlusHarpoMonolith10"/>
+      </Item66>
+      <Item67>
+        <Filename Value="src\scada\s7plusharpomonolith11.pas"/>
+        <UnitName Value="S7PlusHarpoMonolith11"/>
+      </Item67>
+      <Item68>
+        <Filename Value="src\scada\s7plusharpomonolith2.pas"/>
+        <UnitName Value="S7PlusHarpoMonolith2"/>
+      </Item68>
+      <Item69>
+        <Filename Value="src\scada\s7plusharpomonolith3.pas"/>
+        <UnitName Value="S7PlusHarpoMonolith3"/>
+      </Item69>
+      <Item70>
+        <Filename Value="src\scada\s7plusharpomonolith4.pas"/>
+        <UnitName Value="S7PlusHarpoMonolith4"/>
+      </Item70>
+      <Item71>
+        <Filename Value="src\scada\s7plusharpomonolith5.pas"/>
+        <UnitName Value="S7PlusHarpoMonolith5"/>
+      </Item71>
+      <Item72>
+        <Filename Value="src\scada\s7plusharpomonolith6.pas"/>
+        <UnitName Value="S7PlusHarpoMonolith6"/>
+      </Item72>
+      <Item73>
+        <Filename Value="src\scada\s7plusharpomonolith7.pas"/>
+        <UnitName Value="S7PlusHarpoMonolith7"/>
+      </Item73>
+      <Item74>
+        <Filename Value="src\scada\s7plusharpomonolith8.pas"/>
+        <UnitName Value="S7PlusHarpoMonolith8"/>
+      </Item74>
+      <Item75>
+        <Filename Value="src\scada\s7plusharpomonolith9.pas"/>
+        <UnitName Value="S7PlusHarpoMonolith9"/>
+      </Item75>
+      <Item76>
+        <Filename Value="src\scada\s7plusharpomonolithwrappers.pas"/>
+        <UnitName Value="S7PlusHarpoMonolithWrappers"/>
+      </Item76>
+      <Item77>
+        <Filename Value="src\scada\s7plusharponinepart1.pas"/>
+        <UnitName Value="S7PlusHarpoNinePart1"/>
+      </Item77>
+      <Item78>
+        <Filename Value="src\scada\s7plusharponinepart10.pas"/>
+        <UnitName Value="S7PlusHarpoNinePart10"/>
+      </Item78>
+      <Item79>
+        <Filename Value="src\scada\s7plusharponinepart11.pas"/>
+        <UnitName Value="S7PlusHarpoNinePart11"/>
+      </Item79>
+      <Item80>
+        <Filename Value="src\scada\s7plusharponinepart2.pas"/>
+        <UnitName Value="S7PlusHarpoNinePart2"/>
+      </Item80>
+      <Item81>
+        <Filename Value="src\scada\s7plusharponinepart3.pas"/>
+        <UnitName Value="S7PlusHarpoNinePart3"/>
+      </Item81>
+      <Item82>
+        <Filename Value="src\scada\s7plusharponinepart4.pas"/>
+        <UnitName Value="S7PlusHarpoNinePart4"/>
+      </Item82>
+      <Item83>
+        <Filename Value="src\scada\s7plusharponinepart5.pas"/>
+        <UnitName Value="S7PlusHarpoNinePart5"/>
+      </Item83>
+      <Item84>
+        <Filename Value="src\scada\s7plusharponinepart6.pas"/>
+        <UnitName Value="S7PlusHarpoNinePart6"/>
+      </Item84>
+      <Item85>
+        <Filename Value="src\scada\s7plusharponinepart7.pas"/>
+        <UnitName Value="S7PlusHarpoNinePart7"/>
+      </Item85>
+      <Item86>
+        <Filename Value="src\scada\s7plusharponinepart8.pas"/>
+        <UnitName Value="S7PlusHarpoNinePart8"/>
+      </Item86>
+      <Item87>
+        <Filename Value="src\scada\s7plusharponinepart9.pas"/>
+        <UnitName Value="S7PlusHarpoNinePart9"/>
+      </Item87>
+      <Item88>
+        <Filename Value="src\scada\s7plusharporandom.pas"/>
+        <UnitName Value="S7PlusHarpoRandom"/>
+      </Item88>
+      <Item89>
+        <Filename Value="src\scada\s7plusharposeedtransform.pas"/>
+        <UnitName Value="S7PlusHarpoSeedTransform"/>
+      </Item89>
+      <Item90>
+        <Filename Value="src\scada\s7plusharpotenpart1.pas"/>
+        <UnitName Value="S7PlusHarpoTenPart1"/>
+      </Item90>
+      <Item91>
+        <Filename Value="src\scada\s7plusharpotenpart2.pas"/>
+        <UnitName Value="S7PlusHarpoTenPart2"/>
+      </Item91>
+      <Item92>
+        <Filename Value="src\scada\s7plusharpotenpart3.pas"/>
+        <UnitName Value="S7PlusHarpoTenPart3"/>
+      </Item92>
+      <Item93>
+        <Filename Value="src\scada\s7plusharpotransform12.pas"/>
+        <UnitName Value="S7PlusHarpoTransform12"/>
+      </Item93>
+      <Item94>
+        <Filename Value="src\scada\s7plusharpotransform7.pas"/>
+        <UnitName Value="S7PlusHarpoTransform7"/>
+      </Item94>
+      <Item95>
+        <Filename Value="src\scada\s7plusharpoutil.pas"/>
+        <UnitName Value="S7PlusHarpoUtil"/>
+      </Item95>
+      <Item96>
+        <Filename Value="src\scada\s7plusharpolegitimate.pas"/>
+        <UnitName Value="S7PlusHarpoLegitimate"/>
+      </Item96>
+      <Item97>
+        <Filename Value="src\scada\s7plustagplan.pas"/>
+        <UnitName Value="S7PlusTagPlan"/>
+      </Item97>
+      <Item98>
+        <Filename Value="src\scada\s7pluscertificate.pas"/>
+        <UnitName Value="S7PlusCertificate"/>
+      </Item98>
+      <Item99>
+        <Filename Value="src\scada\XinJEDriver.pas"/>
+        <UnitName Value="XinJEDriver"/>
+      </Item99>
+      <Item100>
+        <Filename Value="src\scada\XinJETCP.pas"/>
+        <UnitName Value="XinJETCP"/>
+      </Item100>
+      <Item101>
+        <Filename Value="src\scada\DeltaDriver.pas"/>
+        <UnitName Value="DeltaDriver"/>
+      </Item101>
+      <Item102>
+        <Filename Value="src\scada\DeltaTCP.pas"/>
+        <UnitName Value="DeltaTCP"/>
+      </Item102>
+      <Item103>
+        <Filename Value="src\scada\InovanceDriver.pas"/>
+        <UnitName Value="InovanceDriver"/>
+      </Item103>
+      <Item104>
+        <Filename Value="src\scada\InovanceTCP.pas"/>
+        <UnitName Value="InovanceTCP"/>
+      </Item104>
+      <Item105>
+        <Filename Value="src\scada\H5UTagDriver.pas"/>
+        <UnitName Value="H5UTagDriver"/>
+      </Item105>
+      <Item106>
+        <Filename Value="src\scada\H5UTagTCP.pas"/>
+        <UnitName Value="H5UTagTCP"/>
+      </Item106>
+      <Item107>
+        <Filename Value="src\scada\s7plusalarms.pas"/>
+        <UnitName Value="S7PlusAlarms"/>
+      </Item107>
+      <Item108>
+        <Filename Value="src\scada\s7plusalarmtracker.pas"/>
+        <UnitName Value="S7PlusAlarmTracker"/>
+      </Item108>
+      <Item109>
+        <Filename Value="src\scada\s7plusbasket.pas"/>
+        <UnitName Value="S7PlusBasket"/>
+      </Item109>
+      <Item110>
+        <Filename Value="src\scada\s7plusblockhash.pas"/>
+        <UnitName Value="S7PlusBlockHash"/>
+      </Item110>
+      <Item111>
+        <Filename Value="src\scada\s7plusreturnvalue.pas"/>
+        <UnitName Value="S7PlusReturnValue"/>
+      </Item111>
+      <Item112>
+        <Filename Value="src\scada\opcuavalues.pas"/>
+        <UnitName Value="OPCUAValues"/>
+      </Item112>
+      <Item113>
+        <Filename Value="src\scada\opcuaclient.pas"/>
+        <UnitName Value="OPCUAClient"/>
+      </Item113>
+      <Item114>
+        <Filename Value="src\scada\opcuadriver.pas"/>
+        <UnitName Value="OPCUADriver"/>
+      </Item114>
+      <Item115>
+        <Filename Value="src\scada\opcuaserver.pas"/>
+        <UnitName Value="opcuaserver"/>
+      </Item115>
+      <Item116>
+        <Filename Value="src\scada\mqttprotocol.pas"/>
+        <UnitName Value="MQTTProtocol"/>
+      </Item116>
+      <Item117>
+        <Filename Value="src\scada\mqttclient.pas"/>
+        <UnitName Value="MQTTClient"/>
+      </Item117>
+      <Item118>
+        <Filename Value="src\scada\mqttdriver.pas"/>
+        <UnitName Value="MQTTDriver"/>
+      </Item118>
+      <Item119>
+        <Filename Value="src\scada\codesysdriver.pas"/>
+        <UnitName Value="CodesysDriver"/>
+      </Item119>
+      <Item120>
+        <Filename Value="src\scada\codesyssymbolclient.pas"/>
+        <UnitName Value="CodesysSymbolClient"/>
+      </Item120>
+      <Item121>
+        <Filename Value="src\scada\XinJEModbusRTU.pas"/>
+        <UnitName Value="XinJEModbusRTU"/>
+      </Item121>
+      <Item122>
+        <Filename Value="src\scada\redundancytypes.pas"/>
+        <UnitName Value="redundancytypes"/>
+      </Item122>
+      <Item123>
+        <Filename Value="src\scada\redundancymemtransport.pas"/>
+        <UnitName Value="redundancymemtransport"/>
+      </Item123>
+      <Item124>
+        <Filename Value="src\scada\redundancyagent.pas"/>
+        <UnitName Value="redundancyagent"/>
+      </Item124>
+      <Item125>
+        <Filename Value="src\scada\redundancyauth.pas"/>
+        <UnitName Value="redundancyauth"/>
+      </Item125>
+      <Item126>
+        <Filename Value="src\scada\redundancylocaltransport.pas"/>
+        <UnitName Value="redundancylocaltransport"/>
+      </Item126>
+      <Item127>
+        <Filename Value="src\scada\redundancynet.pas"/>
+        <UnitName Value="redundancynet"/>
+      </Item127>
+      <Item128>
+        <Filename Value="src\scada\s7plusharpoplcsim.pas"/>
+        <UnitName Value="S7PlusHarpoPlcSim"/>
+      </Item128>
     </Files>
     <CompatibilityMode Value="True"/>
-    <RequiredPkgs Count="2">
+    <RequiredPkgs Count="3">
       <Item1>
         <PackageName Value="LCLBase"/>
       </Item1>
       <Item2>
         <PackageName Value="pascalscada_common"/>
         <MaxVersion Minor="7" Release="6"/>
-        <MinVersion Minor="7" Release="7" Valid="True"/>
+        <MinVersion Minor="8" Release="1" Valid="True"/>
         <DefaultFilename Value="pascalscada_common.lpk" Prefer="True"/>
       </Item2>
+      <Item3>
+        <PackageName Value="fpopen62541"/>
+        <DefaultFilename Value="src\external\fpopen62541\fpopen62541.lpk" Prefer="True"/>
+      </Item3>
     </RequiredPkgs>
     <UsageOptions>
       <CustomOptions Value="-dUseCThreads"/>

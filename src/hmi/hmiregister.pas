@@ -15,7 +15,8 @@ unit hmiregister;
 
 interface
 
-uses hmifaceplatecontainer, HMIEventLogger, HMIAlarmLogger;
+uses hmifaceplatecontainer, HMIEventLogger, HMIAlarmLogger, HMIS7PlusAlarmLogger,
+     hmilogmemo;
 
 procedure Register;
 
@@ -34,10 +35,11 @@ uses
   {$IF defined(FPC) AND (not defined(DELPHI4_UP))}
   hmibooleanpropertyconnector, HMIComboBox, HMIKeyboardManager,
   hmi_draw_elevador, hmi_draw_fita, hmi_draw_redler, hmi_draw_rosca,
-  hmi_polyline, hmicolorpropertyconnector, HMITransparentButton,
+  hmi_polyline, hmicolorpropertyconnector, HMITransparentButton, HMIButton,
   HMI_Draw_Valves, HMIBasicEletricMotor, hmi_draw_flow_valve,
   hmi_draw_flow_pump, hmi_draw_basic_vector_control, HMIBandeja,
-  CentralUserManagement, TagLinkedSeriesSource,
+  CentralUserManagement, TagLinkedSeriesSource, HMIRecipe, HMIRecipeButton, HMIRecipeActions,
+  hmitagarchive, hmitrendviewer,
   {$IFEND}
 
   {$IFDEF FPC}
@@ -80,6 +82,19 @@ begin
   RegisterComponents(strControlsPallete,  [THMIBooleanPropertyConnector]);
   RegisterComponents(strControlsPallete,  [THMIColorPropertyConnector]);
   RegisterComponents(strControlsPallete,  [THMITransparentButton]);
+  //o botao de dois estados com imagens (GlyphUp/GlyphDown/GlyphGrayed) e
+  //retroalimentacao (FeedbackTag)
+  //the two-state button with images and feedback
+  RegisterComponents(strControlsPallete,  [THMIButton]);
+  //os botoes de comando da biblioteca de receitas (nova, apagar, salvar,
+  //enviar e receber)
+  //the recipe library command buttons (add, delete, save, download, upload)
+  RegisterComponents(strControlsPallete,  [THMIRecipeButton]);
+  {$IFDEF FPC}
+  //a tabela de receitas (biblioteca em disco + download/upload para o CLP)
+  //the recipe table (library on disk + download/upload to the PLC)
+  RegisterComponents(strControlsPallete,  [THMIRecipeGrid]);
+  {$ENDIF}
   {$IF defined(FPC) AND (not defined(DELPHI4_UP))}
   RegisterComponents(strControlsPallete,  [THMIComboBox]);
   RegisterComponents(strControlsPallete,  [THMIKeyboardManager]);
@@ -102,13 +117,20 @@ begin
                                            THMIBandeja,
                                            THMIEventLogger,
                                            THMIAlarmLogger,
-                                           TTagLinkedSeriesSource]);
+                                           THMIS7PlusAlarmLogger,
+                                           TTagLinkedSeriesSource,
+                                           THMITagArchive,
+                                           THMITrendViewer]);
   {$IFEND}
   //RegisterComponents(strControlsPallete,  [THMIButton]);
 
   {$IF defined(WINDOWS) or defined(WIN32) or defined(WIN64)}
   RegisterComponents(strUserManagement,   [TWinCCUserManagement]);
   {$IFEND}
+  //destino de tela do TpSCADALogger (registrado no pacote dsng)
+  //screen target of TpSCADALogger (registered by the dsng package)
+  RegisterComponents(strUtilsPallete,     [TpSCADALogMemo]);
+
   RegisterComponents(strUserManagement,   [TCustomizedUserManagement,
                                            TCentralUserManagement
                                           ]);
@@ -143,13 +165,24 @@ begin
   RegisterPropertyEditor(TypeInfo(UTF8String), THMIScrollBar,                            'SecurityCode',                  TSecurityCodePropertyEditor);
   RegisterPropertyEditor(TypeInfo(UTF8String), THMIAnimation,                            'SecurityCode',                  TSecurityCodePropertyEditor);
   RegisterPropertyEditor(TypeInfo(UTF8String), THMIText,                                 'SecurityCode',                  TSecurityCodePropertyEditor);
+  RegisterPropertyEditor(TypeInfo(UTF8String), THMIButton,                               'SecurityCode',                  TSecurityCodePropertyEditor);
+  RegisterPropertyEditor(TypeInfo(AnsiString), THMIButton,                               'GlyphUpFile',                   TImageFileNamePropertyEditor);
+  RegisterPropertyEditor(TypeInfo(AnsiString), THMIButton,                               'GlyphDownFile',                 TImageFileNamePropertyEditor);
+  RegisterPropertyEditor(TypeInfo(AnsiString), THMIButton,                               'GlyphGrayedFile',               TImageFileNamePropertyEditor);
   RegisterPropertyEditor(TypeInfo(UTF8String), TPascalSCADASecureAction,                 'SecurityCode',                  TSecurityCodePropertyEditor);
   RegisterPropertyEditor(TypeInfo(UTF8String), TPascalSCADACheckSpecialTokenAction,      'SecurityCode',                  TSecurityCodePropertyEditor);
+
+  {$IF defined(FPC) AND (not defined(DELPHI4_UP))}
+  RegisterPropertyEditor(TypeInfo(TStrings),   THMICustomVectorControl,                  'SVGContents',                   TSVGContentsPropertyEditor);
+  RegisterPropertyEditor(TypeInfo(TStrings),   THMIBasicVectorControl,                   'SVGContents',                   TSVGContentsPropertyEditor);
+  RegisterPropertyEditor(TypeInfo(TStrings),   THMIFlowVectorControl,                    'SVGContents',                   TSVGContentsPropertyEditor);
+  {$IFEND}
 
   RegisterPropertyEditor(TypeInfo(Integer),    TControl,                                 'Width',                         TControlPosSizePropertyEditor);
   RegisterPropertyEditor(TypeInfo(Integer),    TControl,                                 'Height',                        TControlPosSizePropertyEditor);
   RegisterPropertyEditor(TypeInfo(Integer),    TControl,                                 'Left',                          TControlPosSizePropertyEditor);
   RegisterPropertyEditor(TypeInfo(Integer),    TControl,                                 'top',                           TControlPosSizePropertyEditor);
+  RegisterPropertyEditor(TypeInfo(PtrInt),     TComponent,                               'tag',                           TControlPosSizePropertyEditor);
 
   //////////////////////////////////////////////////////////////////////////////
   //Actions
@@ -160,6 +193,15 @@ begin
                                      TPascalSCADALogin_LogoutAction,
                                      TPascalSCADAManageUsersAction,
                                      TPascalSCADASecureAction],nil);
+  {$IFDEF FPC}
+  //os comandos da biblioteca de receitas (os mesmos do THMIRecipeButton)
+  //the recipe library commands (the same ones as THMIRecipeButton)
+  RegisterActions(strRecipeActions, [TPascalSCADAAddRecipeAction,
+                                     TPascalSCADADeleteRecipeAction,
+                                     TPascalSCADASaveRecipeLibraryAction,
+                                     TPascalSCADADownloadRecipeAction,
+                                     TPascalSCADAUploadRecipeAction],nil);
+  {$ENDIF}
 
   //////////////////////////////////////////////////////////////////////////////
   //Component editors

@@ -68,6 +68,8 @@ type
     //: @exclude
     FTag:TPLCTag;
     //: @exclude
+    FSimulateAppShutdown: Boolean;
+    //: @exclude
     procedure SetEnabled(e:Boolean); override;
     //: @exclude
     procedure SetHMITag(t:TPLCTag); virtual;
@@ -79,6 +81,8 @@ type
     procedure TagChangeCallBack(Sender:TObject); virtual;
 
     procedure Loaded; override;
+    //: @exclude
+    property SimulateAppShutdown: Boolean read FSimulateAppShutdown write FSimulateAppShutdown;
 
   public
     //: @exclude
@@ -202,6 +206,9 @@ begin
     inherited Caption := SWithoutTag;
   AutoSize:=False;
   FIsEnabled:=true;
+  //: @seealso(THMIBasicControl.Create) sobre a flag de seguranca nascer verdadeira
+  //: @seealso(THMIBasicControl.Create) on the security flag being born true
+  FIsEnabledBySecurity:=true;
   FNumberFormat := '#0.0';
 end;
 
@@ -223,6 +230,14 @@ end;
 
 procedure THMILabel.RefreshLabel(Data: PtrInt);
 begin
+  //ver THMIAnimation.RefreshAnimation (hmianimation.pas) para o padrao
+  //deste guard: uma chamada enfileirada via Application.QueueAsyncCall pode
+  //so' ser atendida durante o encerramento do app.
+  //see THMIAnimation.RefreshAnimation (hmianimation.pas) for the pattern
+  //behind this guard: a call queued via Application.QueueAsyncCall may only
+  //get handled during app shutdown.
+  if FSimulateAppShutdown or Application.Terminated or (AppDoNotCallAsyncQueue in Application.Flags) then exit;
+
   RefreshTagValue;
 end;
 
@@ -282,12 +297,15 @@ begin
     t.AddWriteFaultHandler(@WriteFaultCallBack);
     t.AddRemoveTagHandler(@RemoveTagCallBack);
     FTag := t;
-    RefreshTagValue;
   end;
   FTag := t;
-  
-  if (FTag=nil) and (csDesigning in ComponentState) then
-    inherited Caption := SWithoutTag;
+  //sem tag nao ha' leitura: o controle mostra o seu estado de "sem valor"
+  //em vez de deixar na tela o ultimo numero lido, que continuaria parecendo
+  //leitura viva.
+  //with no tag there is no reading: the control shows its "no value" state
+  //instead of leaving the last number read on screen, which would go on looking
+  //like a live reading.
+  RefreshTagValue;
 end;
 
 procedure THMILabel.SetPrefix(s: TCaption);
@@ -367,8 +385,14 @@ end;
 
 procedure THMILabel.RemoveTagCallBack(Sender: TObject);
 begin
-  if FTag=Sender then
+  if FTag=Sender then begin
     FTag := nil;
+    //o tag destruido e' o caminho mais comum em tela viva, e ate' agora
+    //deixava o ultimo valor escrito no controle.
+    //the destroyed tag is the most common path on a live screen, and until now
+    //it left the last value written on the control.
+    RefreshTagValue;
+  end;
 end;
 
 end.

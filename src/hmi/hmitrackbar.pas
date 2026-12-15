@@ -44,6 +44,8 @@ type
     FModified:Boolean;
 
     FSecurityCode:UTF8String;
+    //: @exclude
+    FSimulateAppShutdown: Boolean;
     procedure SetSecurityCode(sc:UTF8String);
 
     function  GetPosition:LongInt;
@@ -79,6 +81,8 @@ type
     procedure Loaded; override;
     //: @exclude
     procedure WriteValue;
+    //: @exclude
+    property SimulateAppShutdown: Boolean read FSimulateAppShutdown write FSimulateAppShutdown;
   public
     //: @exclude
     constructor Create(AOwner: TComponent); override;
@@ -157,6 +161,9 @@ begin
     {$ENDIF}
   end;
   FIsEnabled:=true;
+  //: @seealso(THMIBasicControl.Create) sobre a flag de seguranca nascer verdadeira
+  //: @seealso(THMIBasicControl.Create) on the security flag being born true
+  FIsEnabledBySecurity:=true;
 end;
 
 destructor THMITrackBar.Destroy;
@@ -184,9 +191,22 @@ end;
 
 procedure THMITrackBar.RefreshTagValue(DataPtr: PtrInt);
 begin
+  //ver THMIAnimation.RefreshAnimation (hmianimation.pas) para o padrao
+  //deste guard: uma chamada enfileirada via Application.QueueAsyncCall pode
+  //so' ser atendida durante o encerramento do app.
+  //see THMIAnimation.RefreshAnimation (hmianimation.pas) for the pattern
+  //behind this guard: a call queued via Application.QueueAsyncCall may only
+  //get handled during app shutdown.
+  if FSimulateAppShutdown or Application.Terminated or (AppDoNotCallAsyncQueue in Application.Flags) then exit;
   if [csReading,csLoading,csDestroying]*ComponentState<>[] then exit;
   if (FTag<>nil) AND Supports(Ftag, ITagNumeric) then
-    inherited Position := Trunc((Ftag as ITagNumeric).Value);
+    inherited Position := Trunc((Ftag as ITagNumeric).Value)
+  else
+    //sem tag nao ha' leitura: a barra parada onde estava continua parecendo
+    //leitura viva de um tag que nao existe mais.
+    //with no tag there is no reading: the bar left where it was still reads
+    //like a live value from a tag that is not there anymore.
+    inherited Position := inherited Min;
   FModified:=false;
 end;
 
@@ -211,9 +231,9 @@ begin
     t.AddTagChangeHandler(@TagChangeCallBack);
     t.AddRemoveTagHandler(@RemoveTagCallBack);
     FTag := t;
-    RefreshTagValue(0);
   end;
   FTag := t;
+  RefreshTagValue(0);
 end;
 
 function THMITrackBar.GetHMITag: TPLCTag;
@@ -274,16 +294,21 @@ procedure THMITrackBar.WriteValue;
 
   function SendIt(ivalue:Double):Boolean;
   begin
+    //SendIt e' parametro var: sem o valor inicial, um manipulador que
+    //nao atribua - ou que so' atribua em alguns ramos - deixa a decisao
+    //de escrever no CLP por conta do lixo da pilha.
+    //SendIt is a var parameter: with no initial value, a handler that
+    //does not assign it - or assigns it on some branches only - leaves the
+    //decision of writing to the PLC up to stack garbage.
+    Result:=true;
     if Assigned(FBeforeSendValueToTag) then
-      FBeforeSendValueToTag(Self,ivalue,Result)
-    else
-      Result:=true;
+      FBeforeSendValueToTag(Self,ivalue,Result);
   end;
 begin
   if [csLoading,csReading]*ComponentState<>[] then exit;
 
   if (FTag<>nil) AND Supports(Ftag, ITagNumeric) and SendIt(Position) then begin
-    (Ftag as ITagNumeric).Value := Position;
+    HMIWriteTagNumber(Self, Ftag, Position);
     DoAfterSendValue;
   end;
 end;
@@ -342,8 +367,10 @@ end;
 
 procedure THMITrackBar.RemoveTagCallBack(Sender: TObject);
 begin
-  if Ftag=Sender then
+  if Ftag=Sender then begin
     FTag:=nil;
+    RefreshTagValue(0);
+  end;
 end;
 
 end.

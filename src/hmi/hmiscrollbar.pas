@@ -45,6 +45,8 @@ type
     FLastPosition:LongInt;
 
     FSecurityCode:UTF8String;
+    //: @exclude
+    FSimulateAppShutdown: Boolean;
     procedure SetSecurityCode(sc:UTF8String);
 
     //: @seealso(IHMIInterface.SetHMITag)
@@ -73,6 +75,8 @@ type
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: LongInt); override;
     {$IFEND}
     procedure Loaded; override;
+    //: @exclude
+    property SimulateAppShutdown: Boolean read FSimulateAppShutdown write FSimulateAppShutdown;
   public
     //: @exclude
     constructor Create(AOwner: TComponent); override;
@@ -137,6 +141,9 @@ begin
     {$ENDIF}
   end;
   FIsEnabled:=true;
+  //: @seealso(THMIBasicControl.Create) sobre a flag de seguranca nascer verdadeira
+  //: @seealso(THMIBasicControl.Create) on the security flag being born true
+  FIsEnabledBySecurity:=true;
 end;
 
 destructor THMIScrollBar.Destroy;
@@ -157,9 +164,23 @@ end;
 
 procedure THMIScrollBar.RefreshScrollBar(Data: PtrInt);
 begin
+  //ver THMIAnimation.RefreshAnimation (hmianimation.pas) para o padrao
+  //deste guard: uma chamada enfileirada via Application.QueueAsyncCall pode
+  //so' ser atendida durante o encerramento do app.
+  //see THMIAnimation.RefreshAnimation (hmianimation.pas) for the pattern
+  //behind this guard: a call queued via Application.QueueAsyncCall may only
+  //get handled during app shutdown.
+  if FSimulateAppShutdown or Application.Terminated or (AppDoNotCallAsyncQueue in Application.Flags) then exit;
   if [csReading,csLoading,csDestroying]*ComponentState<>[] then exit;
   if not FBusy then begin
-    if (FTag=nil) then exit;
+    if (FTag=nil) then begin
+      //sem tag nao ha' leitura: a barra parada onde estava continua parecendo
+      //leitura viva de um tag que nao existe mais.
+      //with no tag there is no reading: the bar left where it was still reads
+      //like a live value from a tag that is not there anymore.
+      Position := Min;
+      exit;
+    end;
 
     if Supports(FTag, ITagNumeric) then
       Position := Trunc((FTag as ITagNumeric).Value);
@@ -203,9 +224,9 @@ begin
       t.AddTagChangeHandler(@TagChangeCallBack);
       t.AddRemoveTagHandler(@RemoveTagCallBack);
       FTag := t;
-      RefreshScrollBar(0);
    end;
    FTag := t;
+   RefreshScrollBar(0);
 end;
 
 function  THMIScrollBar.GetHMITag:TPLCTag;
@@ -245,12 +266,24 @@ begin
       FLastPosition:=ScrollPos;
 
       if (ScrollCode=scEndScroll) then begin
-         {$IF defined(WIN32) or defined(WIN64)}
+         //soltou: o valor do CLP volta a mandar na posicao.
+         //let go: the PLC value rules the position again.
          FBusy:=false;
+         {$IF defined(WIN32) or defined(WIN64)}
          FCmdCount:=0;
          WriteFlag:=true;
          {$IFEND}
       end else begin
+         //a barra esta na mao do operador: o valor que chegar do CLP nao pode
+         //puxar o cursor de onde ele esta' arrastando. Sem ligar a bandeira
+         //aqui, o RefreshScrollBar reposicionava no meio do arrasto - e com
+         //UpdateOnMove os dois brigavam, um escrevendo e o outro voltando.
+         //the bar is in the operator's hand: a value arriving from the PLC
+         //must not pull the thumb away from where they are dragging. Without
+         //raising the flag here, RefreshScrollBar repositioned it mid drag -
+         //and with UpdateOnMove the two fought, one writing and the other
+         //putting it back.
+         FBusy:=true;
          inc(FCmdCount);
          if FCmdCount>5 then begin
             if FUpdateOnMove then
@@ -270,6 +303,13 @@ end;
 procedure THMIScrollBar.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: LongInt);
 begin
   try
+    //fora do Windows e' aqui que o arrasto termina: o scEndScroll do widget
+    //nao e' garantido, entao a bandeira tem que baixar tambem por este
+    //caminho, senao o controle congela no ultimo valor arrastado.
+    //outside Windows this is where the drag ends: the widget's scEndScroll is
+    //not guaranteed, so the flag has to come down through this path too,
+    //otherwise the control freezes on the last dragged value.
+    FBusy:=false;
     WriteValue(FLastPosition);
   finally
     inherited MouseUp(Button, Shift, X, Y);
@@ -289,7 +329,7 @@ begin
    if (FTag=nil)  then exit;
 
    if Supports(FTag, ITagNumeric) then
-      (FTag as ITagNumeric).Value:=Value;
+      HMIWriteTagNumber(Self, FTag, Value);
 end;
 
 procedure THMIScrollBar.WriteFaultCallBack(Sender: TObject);
@@ -305,8 +345,10 @@ end;
 
 procedure THMIScrollBar.RemoveTagCallBack(Sender: TObject);
 begin
-  if FTag=Sender then
+  if FTag=Sender then begin
     FTag := nil;
+    RefreshScrollBar(0);
+  end;
 end;
 
 end.

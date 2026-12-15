@@ -17,8 +17,9 @@ unit HMIDBConnection;
 interface
 
 uses
-  Classes, sysutils, ZConnection, MessageSpool, CrossEvent,
-  syncobjs, ZDataset, psbufdataset, fgl, crossthreads;
+  Classes, sysutils, sqldb, sqldblib, pqconnection, sqlite3conn, ibconnection,
+  mysql57conn, MessageSpool, CrossEvent,
+  syncobjs, psbufdataset, fgl, crossthreads;
 
 type
 
@@ -52,13 +53,41 @@ type
   //: Interface to interact with private objects of THMIDBConnection
   {$ENDIF}
   IHMIDBConnection = interface
-    ['{C5AEA572-D7F8-4116-9A4B-3C3B972DC021}']
+    ['{BCAE9EE0-A2AC-40A8-A413-E8C1ED2201F4}']
     {$IFDEF PORTUGUES}
-    //: Retorna um TZConnection para os editores de propriedade.
+    //: Retorna a TSQLConnector para os editores de propriedade. Chame
+    //: LockSyncConnection antes e UnlockSyncConnection depois de usá-la.
     {$ELSE}
-    //: Returns the TZConnection to be used by property editors.
+    //: Returns the TSQLConnector to be used by property editors. Call
+    //: LockSyncConnection before and UnlockSyncConnection after using it.
     {$ENDIF}
-    function GetSyncConnection:TZConnection;
+    function GetSyncConnection:TSQLConnector;
+
+    {$IFDEF PORTUGUES}
+    {:
+      Bloqueia o acesso sincronizado à conexão retornada por GetSyncConnection,
+      impedindo que a thread de execução assíncrona a utilize enquanto o
+      chamador estiver com ela em mãos. Deve ser pareado com
+      UnlockSyncConnection e mantido pelo menor tempo possível, pois a fila
+      de comandos assíncronos fica bloqueada enquanto o lock estiver ativo.
+    }
+    {$ELSE}
+    {:
+      Locks synchronized access to the connection returned by
+      GetSyncConnection, preventing the asynchronous execution thread from
+      using it while the caller holds it. Must be paired with
+      UnlockSyncConnection and held for as little time as possible, since the
+      asynchronous command queue is blocked while the lock is held.
+    }
+    {$ENDIF}
+    procedure LockSyncConnection;
+
+    {$IFDEF PORTUGUES}
+    //: Libera o bloqueio adquirido por LockSyncConnection.
+    {$ELSE}
+    //: Releases the lock acquired by LockSyncConnection.
+    {$ENDIF}
+    procedure UnlockSyncConnection;
 
     {$IFDEF PORTUGUES}
     {:
@@ -253,7 +282,7 @@ type
   {:
   Database component of PascalSCADA.
   @author(Fabio Luis Girardi <fabio@pascalscada.com>)
-  @bold(Uses the ZeosLib project.)
+  @bold(Uses the SQLdb framework.)
   }
   {$ENDIF}
   THMIDBConnection = class(TComponent, IHMIDBConnection)
@@ -265,18 +294,25 @@ type
     FCustomStartTransaction: TNotifyEvent;
     FLibraryLocation: String;
     FReadOnly: Boolean;
-    FSyncConnection,
-    FASyncConnection:TZConnection;
-    FASyncQuery:TZQuery;
+    FConnection:TSQLConnector;
+    FTransaction:TSQLTransaction;
+    FQuery:TSQLQuery;
+    FLibLoader:TSQLDBLibraryLoader;
     FCS:TCriticalSection;
+    FSpoolerCS:TCriticalSection;
     FSQLSpooler:TProcessSQLCommandThread;
     function  GetPendingSQLCmds: Integer;
     function  getProperties: TStrings;
-    function  GetSyncConnection:TZConnection;
+    function  GetSyncConnection:TSQLConnector;
+    procedure LockSyncConnection;
+    procedure UnlockSyncConnection;
     procedure ExecuteSQLCommand(sqlcmd:Utf8String; outputdataset:TFPSBufDataSet; out Error:Boolean; NewConnection:Boolean);
+    procedure PropertiesChanged(Sender: TObject);
     procedure SetLibraryLocation(AValue: String);
     procedure SetProperties(AValue: TStrings);
     procedure SetReadOnly(AValue: Boolean);
+    class function MapProtocolToConnectorType(protocol: String): String;
+    procedure UpdateLibLoader;
   protected
     FProtocol: string;
     FHostName: string;
@@ -322,9 +358,9 @@ type
     property Connected:Boolean read GetConnected write SetConnected;
 
     {$IFDEF PORTUGUES}
-    //: Força o ZeosLib usar a biblioteca de acesso nativo apontada por este caminho.
+    //: Força o SQLdb a usar a biblioteca de acesso nativo apontada por este caminho.
     {$ELSE}
-    //: If true, connects or are connected on database.
+    //: Forces SQLdb to use the native client library pointed by this path.
     {$ENDIF}
     property LibraryLocation:String read FLibraryLocation write SetLibraryLocation nodefault;
 
@@ -378,16 +414,16 @@ type
     property Password: string  read FPassword    write SetPassword;
 
     {$IFDEF PORTUGUES}
-    //: Verifique a documentação do TZConnection.Catalog do ZeosLib para maiores informações.
+    //: Nem todos os drivers do SQLdb possuem um conceito equivalente de catálogo. Efeito depende do driver em uso.
     {$ELSE}
-    //: See the documentation of TZConnection.Catalog of ZeosLib for more information.
+    //: Not all SQLdb drivers have an equivalent catalog concept. Effect depends on the driver in use.
     {$ENDIF}
     property Catalog:  string  read FCatalog     write SetCatalog;
 
     {$IFDEF PORTUGUES}
-    //: Verifique a documentação do TZConnection.ReadOnly do ZeosLib para maiores informações.
+    //: Caso @true, bloqueia a execução de qualquer comando SQL por este componente.
     {$ELSE}
-    //: See the documentation of TZConnection.ReadOnly of ZeosLib for more information.
+    //: If @true, blocks the execution of any SQL command by this component.
     {$ENDIF}
     property ReadOnly:Boolean  read FReadOnly    write SetReadOnly;
 
@@ -403,7 +439,23 @@ const
 
 implementation
 
-uses StrUtils, hsutils;
+uses StrUtils, hsutils, pscadalog;
+
+//: The SQL in one line and not too long, for the log messages.
+function SQLForLog(const sql:String):String;
+const
+  MaxLen = 1000;
+begin
+  Result := Trim(StringReplace(StringReplace(sql, #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]));
+  if Length(Result)>MaxLen then
+    Result := Copy(Result, 1, MaxLen)+' ...';
+end;
+
+procedure LogDB(Sender:TObject; Level:TpSCADALogLevel; const Msg:String);
+begin
+  if PSLogWants(lcDatabase, Level) then
+    PSLog(Sender, lcDatabase, Level, Msg);
+end;
 
 //##############################################################################
 //THREAD DE EXECUÇÃO DOS COMANDOS SQL THMIDBCONNECTION
@@ -491,6 +543,7 @@ begin
           end;
         except
           on e:Exception do begin
+            Log(lcDatabase, llError, Format('SQL command raised %s: %s | %s', [e.ClassName, e.Message, SQLForLog(cmd^.SQLCmd)]));
             if not FErrorOnSync then begin
               ferror:=e;
               if Assigned(cmd^.ReturnDataSetCallback) then
@@ -514,9 +567,10 @@ begin
         if not Assigned(fRollbackTransaction) then exit;
         if not Assigned(fOnExecSQL) then exit;
 
+        err:=false;
+        ferror:=nil;
         try
           fStartTransaction(statements^.NewConnection);
-          ferror:=nil;
           try
             fLineError:=0;
             for s:=0 to statements^.statements.Count-1 do begin
@@ -527,23 +581,58 @@ begin
             on e:Exception do begin
               ferror:=e;
               fLineError:=s;
+              Log(lcDatabase, llWarning, Format('transaction rolled back at statement %d: %s', [s, e.Message]));
               exit;
             end;
           end;
-        finally
-          if (err=false) and (ferror=nil) then
-            fCommitTransaction()
-          else
-            fRollbackTransaction();
 
-          if Assigned(statements^.ReturnTransactionResult) then begin
-            if statements^.ReturnSync then
-              Synchronize(@ReturnStatementsResults)
-            else begin
-              if (err=false) and (ferror=nil) then
-                statements^.ReturnTransactionResult(self, statements^.statements, True, -1, nil)
-              else
-                statements^.ReturnTransactionResult(self, statements^.statements, false, fLineError, ferror)
+        finally
+          //Commit/Rollback podem levantar excecao se a conexao caiu; se
+          //escapassem daqui a thread morreria e a fila nunca mais seria
+          //consumida.
+          //
+          //Commit/Rollback may raise if the connection dropped; if they
+          //escaped from here the thread would die and the queue would never
+          //be consumed again.
+          try
+            if (err=false) and (ferror=nil) then begin
+              fCommitTransaction();
+              Log(lcDatabase, llDebug, Format('transaction committed (%d statements)', [statements^.statements.Count]));
+            end else begin
+              fRollbackTransaction();
+              //an exception was already posted where it happened
+              if ferror=nil then
+                Log(lcDatabase, llWarning, Format('transaction rolled back: statement %d of %d failed', [s, statements^.statements.Count]));
+            end;
+          except
+            on e:Exception do begin
+              err:=true;
+              if ferror=nil then
+                ferror:=e;
+              Log(lcDatabase, llError, 'commit/rollback failed: '+e.Message);
+              {$IFNDEF WINDOWS}
+              writeln('Commit/Rollback exception: ', e.Message);
+              {$ENDIF}
+            end;
+          end;
+
+          try
+            if Assigned(statements^.ReturnTransactionResult) then begin
+              if statements^.ReturnSync then
+                Synchronize(@ReturnStatementsResults)
+              else begin
+                if (err=false) and (ferror=nil) then
+                  statements^.ReturnTransactionResult(self, statements^.statements, True, -1, nil)
+                else
+                  statements^.ReturnTransactionResult(self, statements^.statements, false, fLineError, ferror)
+              end;
+            end;
+          except
+            on e:Exception do begin
+              Log(lcEvent, llError, 'exception in the transaction result callback: '+e.Message);
+              {$IFNDEF WINDOWS}
+              writeln('ReturnTransactionResult exception: ', e.Message);
+              {$ENDIF}
             end;
           end;
         end;
@@ -583,6 +672,11 @@ end;
 function    TProcessSQLCommandThread.WaitEnd(Timeout:Cardinal):TWaitResult;
 begin
   Result := FEnd.WaitFor(Timeout);
+  //o FEnd so e sinalizado no fim do Execute, e a RTL pula o Execute inteiro
+  //quando a thread e terminada antes de chegar a ser escalonada. O Finished e
+  //posto pela RTL nos dois casos, entao e ele quem tira o destrutor do laco.
+  if (Result<>wrSignaled) and Finished then
+    Result := wrSignaled;
 end;
 
 procedure TProcessSQLCommandThread.ExecSQLWithoutResultSet(sql: UTF8String;
@@ -635,49 +729,133 @@ constructor THMIDBConnection.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   FCS:=TCriticalSection.Create;
-  FSyncConnection:=TZConnection.Create(nil);
-  FASyncConnection:=TZConnection.Create(nil);
-  FASyncQuery:=TZQuery.Create(FASyncConnection);
-  FASyncQuery.Connection:=FASyncConnection;
+  FSpoolerCS:=TCriticalSection.Create;
+  FConnection:=TSQLConnector.Create(nil);
+  FTransaction:=TSQLTransaction.Create(nil);
+  FTransaction.Database:=FConnection;
+  FConnection.Transaction:=FTransaction;
+  FQuery:=TSQLQuery.Create(nil);
+  FQuery.Database:=FConnection;
+  FQuery.Transaction:=FTransaction;
+  FLibLoader:=TSQLDBLibraryLoader.Create(nil);
   FProperties:=TStringList.Create;
+  FProperties.OnChange:=@PropertiesChanged;
 
   FSQLSpooler:=TProcessSQLCommandThread.Create(true,@ExecuteSQLCommand,
                                                @StartTransaction,
                                                @CommitTransaction,
                                                @RollBackTransaction);
+  FSQLSpooler.LogOwner:=Self;
   FSQLSpooler.WakeUp;
 end;
 
 destructor  THMIDBConnection.Destroy;
+var
+  spooler:TProcessSQLCommandThread;
 begin
   inherited Destroy;
-  //destroi a thread
-  //
-  //Destroys the thread.
-  FSQLSpooler.Terminate;
-  while FSQLSpooler.WaitEnd(1)<>wrSignaled do
-    if MainThreadID=GetCurrentThreadID then
-      CheckSynchronize(1)
-    else
-      Sleep(1);
 
-  FreeAndNil(FSQLSpooler);
-  FreeAndNil(FASyncQuery);
-  FreeAndNil(FSyncConnection);
-  FreeAndNil(FASyncConnection);
+  //remove a referência a thread sob lock, para que nenhuma outra thread
+  //(ex.: THMIAlarmLogger/THMIEventLogger chamando ExecSQL) possa obter um
+  //ponteiro válido para FSQLSpooler depois deste ponto e usá-lo enquanto ele
+  //é destruído mais abaixo.
+  //
+  //remove the reference to the thread under lock, so no other thread
+  //(e.g. THMIAlarmLogger/THMIEventLogger calling ExecSQL) can grab a valid
+  //pointer to FSQLSpooler past this point and use it while it's destroyed
+  //below.
+  FSpoolerCS.Enter;
+  try
+    spooler:=FSQLSpooler;
+    FSQLSpooler:=nil;
+  finally
+    FSpoolerCS.Leave;
+  end;
+
+  if spooler<>nil then begin
+    //destroi a thread
+    //
+    //Destroys the thread.
+    spooler.Terminate;
+    while spooler.WaitEnd(1)<>wrSignaled do
+      if MainThreadID=GetCurrentThreadID then
+        CheckSynchronize(1)
+      else
+        Sleep(1);
+
+    spooler.Destroy;
+  end;
+
+  FreeAndNil(FQuery);
+  FreeAndNil(FTransaction);
+  FreeAndNil(FConnection);
+  FreeAndNil(FLibLoader);
   FreeAndNil(FProperties);
+  FSpoolerCS.Destroy;
   FCS.Destroy;
 end;
 
 procedure THMIDBConnection.Loaded;
 begin
   Inherited loaded;
+  SetProperties(FProperties);
   Connected:=FConnectRead;
 end;
 
-function THMIDBConnection.GetSyncConnection:TZConnection;
+function THMIDBConnection.GetSyncConnection:TSQLConnector;
 begin
-  Result:=FSyncConnection;
+  Result:=FConnection;
+end;
+
+procedure THMIDBConnection.LockSyncConnection;
+begin
+  FCS.Enter;
+end;
+
+procedure THMIDBConnection.UnlockSyncConnection;
+begin
+  FCS.Leave;
+end;
+
+class function THMIDBConnection.MapProtocolToConnectorType(protocol: String
+  ): String;
+var
+  base: String;
+  p: SizeInt;
+begin
+  protocol:=LowerCase(Trim(protocol));
+  p:=Pos('-', protocol);
+  //valores históricos do Zeos podiam incluir a versão do driver (ex.: "mysql-5.7");
+  //aqui só a parte antes do "-" importa para escolher o conector do SQLdb.
+  //
+  //historical Zeos values could include the driver version (e.g. "mysql-5.7");
+  //only the part before "-" matters here to pick the SQLdb connector.
+  if p>0 then
+    base:=Copy(protocol,1,p-1)
+  else
+    base:=protocol;
+
+  if base='postgresql' then
+    Result:='PostgreSQL'
+  else if base='sqlite' then
+    Result:='SQLite3'
+  else if base='firebird' then
+    Result:='Firebird'
+  else if base='mysql' then begin
+    //apenas o driver de fio do MySQL 5.7 é suportado no momento.
+    //only the MySQL 5.7 wire protocol driver is supported for now.
+    Result:='MySQL 5.7';
+  end else
+    Result:=protocol;
+end;
+
+procedure THMIDBConnection.UpdateLibLoader;
+begin
+  if not Assigned(FLibLoader) then exit;
+  FLibLoader.Enabled:=false;
+  FLibLoader.ConnectionType:=MapProtocolToConnectorType(FProtocol);
+  FLibLoader.LibraryName:=FLibraryLocation;
+  FLibLoader.Enabled:=(FLibraryLocation<>'');
 end;
 
 function THMIDBConnection.getProperties: TStrings;
@@ -687,15 +865,28 @@ end;
 
 function THMIDBConnection.GetPendingSQLCmds: Integer;
 begin
-  result := FSQLSpooler.PendingMsgs;
+  FSpoolerCS.Enter;
+  try
+    if Assigned(FSQLSpooler) then
+      result := FSQLSpooler.PendingMsgs
+    else
+      result := 0;
+  finally
+    FSpoolerCS.Leave;
+  end;
 end;
 
 procedure THMIDBConnection.ExecSQL(sql: UTF8String;
   ReturnDatasetCallback: TReturnDataSetProc; ReturnSync: Boolean;
   NewConnection: Boolean);
 begin
-  if Assigned(FSQLSpooler) THEN
-    FSQLSpooler.ExecSQLWithResultSet(sql, ReturnDatasetCallback, ReturnSync, NewConnection);
+  FSpoolerCS.Enter;
+  try
+    if Assigned(FSQLSpooler) THEN
+      FSQLSpooler.ExecSQLWithResultSet(sql, ReturnDatasetCallback, ReturnSync, NewConnection);
+  finally
+    FSpoolerCS.Leave;
+  end;
 end;
 
 procedure THMIDBConnection.ExecTransaction(
@@ -704,8 +895,13 @@ procedure THMIDBConnection.ExecTransaction(
   FreeStatemensAfterExecute: Boolean; ReturnSync: Boolean;
   NewConnection: Boolean);
 begin
-  if Assigned(FSQLSpooler) THEN
-    FSQLSpooler.ExecTransaction(statements,ReturnTransactionResult,FreeStatemensAfterExecute,ReturnSync,NewConnection);
+  FSpoolerCS.Enter;
+  try
+    if Assigned(FSQLSpooler) THEN
+      FSQLSpooler.ExecTransaction(statements,ReturnTransactionResult,FreeStatemensAfterExecute,ReturnSync,NewConnection);
+  finally
+    FSpoolerCS.Leave;
+  end;
 end;
 
 procedure THMIDBConnection.StartTransaction(NewConnection: Boolean);
@@ -717,12 +913,13 @@ begin
     try
       try
         if NewConnection then begin
-          FASyncConnection.Disconnect;
-          FASyncConnection.Connect;
+          FConnection.Connected:=false;
+          FConnection.Connected:=true;
         end;
-        FASyncConnection.StartTransaction;
+        FTransaction.StartTransaction;
       except
         on e:Exception do begin
+          LogDB(Self, llError, 'start transaction failed: '+e.Message);
           {$IFNDEF WINDOWS}
           writeln('Start transaction exception: ', e.Message);
           {$ENDIF}
@@ -741,7 +938,7 @@ begin
   else begin
     FCS.Enter;
     try
-      FASyncConnection.Commit;
+      FTransaction.Commit;
     finally
       FCS.Leave;
     end;
@@ -755,7 +952,7 @@ begin
   else begin
     FCS.Enter;
     try
-      FASyncConnection.Rollback;
+      FTransaction.Rollback;
     finally
       FCS.Leave;
     end;
@@ -765,8 +962,8 @@ end;
 procedure THMIDBConnection.ExecuteSQLCommand(sqlcmd: Utf8String;
   outputdataset: TFPSBufDataSet; out Error: Boolean; NewConnection: Boolean);
 var
-  ts: TStringStream;
   msg: String;
+  weStartedTx: Boolean;
 begin
   if Assigned(FCustomExecSQL) then
     FCustomExecSQL(sqlcmd,outputdataset,Error,NewConnection)
@@ -774,43 +971,73 @@ begin
     FCS.Enter;
     try
 
-      if FASyncConnection.ReadOnly then begin
+      if FReadOnly then begin
         Error:=true;
+        LogDB(Self, llWarning, 'SQL refused (ReadOnly): '+SQLForLog(sqlcmd));
         exit;
       end;
 
+      weStartedTx:=false;
       try
 
         if NewConnection then begin
-          FASyncConnection.Disconnect;
-          FASyncConnection.Connect;
+          FConnection.Connected:=false;
+          FConnection.Connected:=true;
         end;
 
+        //o SQLdb exige uma transação explícita para executar comandos.
+        //quando ExecuteSQLCommand é chamado fora de uma transação já aberta
+        //por ExecTransaction, abrimos e comitamos aqui, imitando o autocommit
+        //por comando que a implementação anterior tinha.
+        //
+        //SQLdb requires an explicit transaction to execute commands. when
+        //ExecuteSQLCommand is called outside of a transaction already opened
+        //by ExecTransaction, we open and commit it here, mimicking the
+        //per-command autocommit the previous implementation had.
+        weStartedTx:=not FTransaction.Active;
+        if weStartedTx then
+          FTransaction.StartTransaction;
+
         Error:=false;
-        FASyncQuery.SQL.Clear;
-        FASyncQuery.SQL.Add(sqlcmd);
+        FQuery.SQL.Clear;
+        FQuery.SQL.Add(sqlcmd);
         if outputdataset=nil then begin
           try
-            FASyncQuery.ExecSQL
+            FQuery.ExecSQL
           except
+            //propaga para o handler externo fazer o rollback: SQLdb exige
+            //transação explícita, então um comando que falha não pode cair
+            //para o Commit logo abaixo (diferente do autocommit do Zeos).
+            //
+            //re-raise so the outer handler runs the rollback: SQLdb requires
+            //an explicit transaction, so a failed command must not fall
+            //through to the Commit below (unlike Zeos' per-command autocommit).
             Error := true;
+            raise;
           end;
         end else begin
 
-          FASyncQuery.Open;
-          outputdataset.CopyFromDataset(FASyncQuery);
-          FASyncQuery.Close;
+          FQuery.Open;
+          outputdataset.CopyFromDataset(FQuery);
+          FQuery.Close;
         end;
+
+        if weStartedTx then
+          FTransaction.Commit;
+        if outputdataset=nil then
+          LogDB(Self, llDebug, 'SQL ok: '+SQLForLog(sqlcmd))
+        else
+          LogDB(Self, llDebug, Format('SQL ok (%d rows): %s', [outputdataset.RecordCount, SQLForLog(sqlcmd)]));
       except
         on e:Exception do begin
           msg:=e.Message;
+          LogDB(Self, llError, 'SQL failed: '+msg+' | '+SQLForLog(sqlcmd));
           {$IFNDEF WINDOWS}
           writeln(e.Message);
           WriteLn(sqlcmd);
           {$ENDIF}
-          //ts:=TStringStream.Create(sqlcmd);
-          //ts.SaveToFile('/tmp/teste.txt');
-          //ts.Free;
+          if weStartedTx and FTransaction.Active then
+            FTransaction.Rollback;
           Error:=true;
         end;
       end;
@@ -820,129 +1047,130 @@ begin
   end;
 end;
 
+procedure THMIDBConnection.PropertiesChanged(Sender: TObject);
+begin
+  if ComponentState*[csLoading,csReading,csUpdating]=[] then
+    SetProperties(FProperties);
+end;
+
 procedure THMIDBConnection.SetLibraryLocation(AValue: String);
 begin
-  FSyncConnection.LibraryLocation:=AValue;
+  FLibraryLocation:=AValue;
   FCS.Enter;
   try
-    FASyncConnection.LibraryLocation:=AValue;
+    UpdateLibLoader;
   finally
     FCS.Leave;
   end;
-  FHostName:=FSyncConnection.LibraryLocation;
 end;
 
 procedure THMIDBConnection.SetProperties(AValue: TStrings);
 begin
-  FSyncConnection.Properties.Assign(AValue);
-  FCS.Enter;
+  Updating;
   try
-    FASyncConnection.Properties.Assign(AValue);
+    FCS.Enter;
+    try
+      FConnection.Params.Assign(AValue);
+    finally
+      FCS.Leave;
+    end;
+    FProperties.Assign(AValue);
   finally
-    FCS.Leave;
+    Updated;
   end;
-  FProperties.Assign(AValue);
 end;
 
 procedure THMIDBConnection.SetReadOnly(AValue: Boolean);
 begin
-  FSyncConnection.ReadOnly:=AValue;
-  FCS.Enter;
-  try
-    FASyncConnection.ReadOnly:=AValue;
-  finally
-    FCS.Leave;
-  end;
-  FReadOnly:=FSyncConnection.ReadOnly;
+  FReadOnly:=AValue;
 end;
 
 function  THMIDBConnection.GetConnected:Boolean;
 begin
-  Result:=FSyncConnection.Connected;
+  FCS.Enter;
+  try
+    Result:=FConnection.Connected;
+  finally
+    FCS.Leave;
+  end;
 end;
 
 procedure THMIDBConnection.SetProtocol(x: String);
 begin
-  FSyncConnection.Protocol:=x;
   FCS.Enter;
   try
-    FASyncConnection.Protocol:=x;
+    FConnection.ConnectorType:=MapProtocolToConnectorType(x);
+    UpdateLibLoader;
   finally
     FCS.Leave;
   end;
-  FProtocol:=FSyncConnection.Protocol;
+  FProtocol:=x;
 end;
 
 procedure THMIDBConnection.SetHostName(x: String);
 begin
-  FSyncConnection.HostName:=x;
   FCS.Enter;
   try
-    FASyncConnection.HostName:=x;
+    FConnection.HostName:=x;
+    FHostName:=FConnection.HostName;
   finally
     FCS.Leave;
   end;
-  FHostName:=FSyncConnection.HostName;
 end;
 
 procedure THMIDBConnection.SetPort(x: LongInt);
 begin
-  FSyncConnection.Port:=x;
   FCS.Enter;
   try
-    FASyncConnection.Port:=x;
+    FConnection.Params.Values['port']:=IntToStr(x);
   finally
     FCS.Leave;
   end;
-  FPort:=FSyncConnection.Port;
+  FPort:=x;
 end;
 
 procedure THMIDBConnection.SetDatabase(x: String);
 begin
-  FSyncConnection.Database:=x;
   FCS.Enter;
   try
-    FASyncConnection.Database:=x;
+    FConnection.DatabaseName:=x;
+    FDatabase:=FConnection.DatabaseName;
   finally
     FCS.Leave;
   end;
-  FDatabase:=FSyncConnection.Database;
 end;
 
 procedure THMIDBConnection.SetUser(x: String);
 begin
-  FSyncConnection.User:=x;
   FCS.Enter;
   try
-    FASyncConnection.User:=x;
+    FConnection.UserName:=x;
+    FUser:=FConnection.UserName;
   finally
     FCS.Leave;
   end;
-  FUser:=FSyncConnection.User;
 end;
 
 procedure THMIDBConnection.SetPassword(x: String);
 begin
-  FSyncConnection.Password:=x;
   FCS.Enter;
   try
-    FASyncConnection.Password:=x;
+    FConnection.Password:=x;
+    FPassword:=FConnection.Password;
   finally
     FCS.Leave;
   end;
-  FPassword:=FSyncConnection.Password;
 end;
 
 procedure THMIDBConnection.SetCatalog(x: String);
 begin
-  FSyncConnection.Catalog:=x;
   FCS.Enter;
   try
-    FASyncConnection.Catalog:=x;
+    FConnection.Params.Values['Catalog']:=x;
   finally
     FCS.Leave;
   end;
-  FCatalog:=FSyncConnection.Catalog;
+  FCatalog:=x;
 end;
 
 procedure THMIDBConnection.SetConnected(x:Boolean);
@@ -951,14 +1179,23 @@ begin
     FConnectRead:=x;
     exit;
   end;
-  FSyncConnection.Connected:=x;
-  if FSyncConnection.Connected=x then begin
-    FCS.Enter;
+  FCS.Enter;
+  try
     try
-      FASyncConnection.Connected:=x;
-    finally
-      FCS.Leave;
+      FConnection.Connected:=x;
+    except
+      on e:Exception do begin
+        LogDB(Self, llError, Format('%s failed (%s %s/%s): %s', [IfThen(x, 'connect', 'disconnect'),
+              FConnection.ConnectorType, FConnection.HostName, FConnection.DatabaseName, e.Message]));
+        raise;
+      end;
     end;
+    if x then
+      LogDB(Self, llInfo, Format('connected (%s %s/%s)', [FConnection.ConnectorType, FConnection.HostName, FConnection.DatabaseName]))
+    else
+      LogDB(Self, llInfo, 'disconnected');
+  finally
+    FCS.Leave;
   end;
 end;
 
@@ -968,6 +1205,13 @@ var
 begin
   x:=DefaultFormatSettings;
   x.DateSeparator:='-';
+  //o ':' da mascara e' trocado pelo TimeSeparator da maquina; sem forca-lo,
+  //uma maquina cujo separador de hora nao seja ':' produz um literal invalido
+  //(ex.: '03.04.05'). o mesmo vale para o '-' da data, ja fixado acima.
+  //the ':' in the mask is replaced by the machine's TimeSeparator; without
+  //forcing it, a machine whose time separator is not ':' produces an invalid
+  //literal (e.g. '03.04.05'). the same holds for the date '-', already set above.
+  x.TimeSeparator:=':';
   result:=''''+FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz',aDateTime, x)+'''';
 end;
 
@@ -1008,7 +1252,13 @@ end;
 
 class function THMIDBConnection.FormatSQLUUID(aUUID: TGuid): String;
 begin
-  Result:=''''+GUIDToString(aUUID)+'''';
+  //GUIDToString devolve o UUID entre chaves ({...}); a maioria dos bancos
+  //(MySQL, SQLite, Firebird) e o SQL padrao rejeitam as chaves no literal, e o
+  //PostgreSQL as aceita com ou sem - entao emitimos os 36 caracteres sem elas.
+  //GUIDToString returns the UUID wrapped in braces ({...}); most engines
+  //(MySQL, SQLite, Firebird) and standard SQL reject the braces in the literal,
+  //and PostgreSQL takes it with or without - so we emit the 36 chars without them.
+  Result:=''''+Copy(GUIDToString(aUUID),2,36)+'''';
 end;
 
 end.

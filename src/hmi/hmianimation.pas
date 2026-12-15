@@ -54,6 +54,20 @@ type
 
     FSecurityCode:UTF8String;
     FZoneChanged: TZoneChanged;
+    {$IFDEF PORTUGUES}
+    //: simula, so' para testes automatizados, a janela de encerramento do
+    //: app que RefreshAnimation precisa detectar (Application.Terminated
+    //: nao tem setter publico, e TApplication.SetFlags filtra e so' deixa
+    //: AppNoExceptionMessages passar por Application.Flags:=...). Fica
+    //: falso o tempo todo fora de teste.
+    {$ELSE}
+    //: simulates, for automated tests only, the app-shutdown window that
+    //: RefreshAnimation needs to detect (Application.Terminated has no
+    //: public setter, and TApplication.SetFlags filters and only lets
+    //: AppNoExceptionMessages through Application.Flags:=...). Stays false
+    //: at all times outside of tests.
+    {$ENDIF}
+    FSimulateAppShutdown: Boolean;
     function GetAnimationZone: TAnimationZone;
     procedure SetSecurityCode(sc:UTF8String);
 
@@ -71,6 +85,9 @@ type
     procedure ShowZone(zone:TGraphicZone);
     //: @exclude
     procedure SetTestValue(v:Double);
+
+    //: @exclude
+    property SimulateAppShutdown: Boolean read FSimulateAppShutdown write FSimulateAppShutdown;
 
     //: @seealso(IHMIInterface.SetHMITag)
     procedure SetHMITag(t:TPLCTag);                    //seta um tag
@@ -214,6 +231,9 @@ begin
     {$ENDIF}
   end;
    FIsEnabled:=true;
+   //: @seealso(THMIBasicControl.Create) sobre a flag de seguranca nascer verdadeira
+   //: @seealso(THMIBasicControl.Create) on the security flag being born true
+   FIsEnabledBySecurity:=true;
    FAnimationZones:=TGraphicZones.Create(Self);
    FAnimationZones.OnNeedCompState:=@NeedComState;
    FAnimationZones.OnCollectionItemChange:=@ZoneChange;
@@ -241,6 +261,28 @@ end;
 
 procedure THMIAnimation.RefreshAnimation(Data: PtrInt);
 begin
+   //esta chamada pode vir de uma Application.QueueAsyncCall enfileirada
+   //durante o funcionamento normal e nunca processada a tempo - se ela so'
+   //for atendida durante o encerramento do app, TApplication.Destroy ja'
+   //incluiu AppDoNotCallAsyncQueue em Flags ANTES de esvaziar a fila
+   //pendente (ver application.inc: Include(FFlags,AppDoNotCallAsyncQueue);
+   //ProcessAsyncCallQueue;) - e a essa altura hmi_animation_timers ja' rodou
+   //sua finalization (inicializa antes de Interfaces, entao finaliza antes
+   //dela) e GetAnimationTimer retorna nil, derrubando o app ao acessar
+   //fTimerList em ShowDefaultZone/BlinkTimer. Terminated e' checado tambem
+   //como rede de seguranca extra para outros caminhos de encerramento.
+   //this call can come from an Application.QueueAsyncCall queued during
+   //normal operation and never processed in time - if it only gets handled
+   //during app shutdown, TApplication.Destroy has already included
+   //AppDoNotCallAsyncQueue in Flags BEFORE flushing the pending queue (see
+   //application.inc: Include(FFlags,AppDoNotCallAsyncQueue);
+   //ProcessAsyncCallQueue;) - and by then hmi_animation_timers has already
+   //run its finalization (it initializes before Interfaces, so it finalizes
+   //before it too) and GetAnimationTimer returns nil, crashing when
+   //ShowDefaultZone/BlinkTimer touch fTimerList. Terminated is also checked
+   //as an extra safety net for other shutdown paths.
+   if FSimulateAppShutdown or Application.Terminated or (AppDoNotCallAsyncQueue in Application.Flags) then exit;
+
    if [csReading,csDestroying,csLoading]*ComponentState=[] then begin
       if FTag=nil then begin
         ShowDefaultZone;
@@ -403,9 +445,13 @@ begin
       t.AddTagChangeHandler(@TagChangeCallBack);
       t.AddWriteFaultHandler(@WriteFaultCallBack);
       FTag := t;
-      RefreshAnimation(0);
    end;
    FTag := t;
+   //sem tag nao ha' leitura: o controle mostra o seu estado de "sem valor"
+   //em vez de deixar na tela o ultimo valor lido.
+   //with no tag there is no reading: the control shows its "no value" state
+   //instead of leaving the last value read on screen.
+   RefreshAnimation(0);
 end;
 
 function  THMIAnimation.GetHMITag:TPLCTag;
@@ -487,6 +533,12 @@ end;
 procedure THMIAnimation.RemoveTagCallBack(Sender: TObject);
 begin
   FTag:=nil;
+  //sem tag o RefreshAnimation cai na zona padrao; ate' agora ninguem o
+  //chamava neste caminho e o desenho do ultimo valor ficava na tela.
+  //with no tag RefreshAnimation falls back to the default zone; until now
+  //nobody called it on this path and the last value's drawing stayed on
+  //screen.
+  TagChangeCallBack(Self);
 end;
 
 procedure THMIAnimation.SetEnabled(e:Boolean);

@@ -167,6 +167,8 @@ type
     //: @exclude
     function  GetDisplayName: AnsiString; override;
   public
+    //: @exclude
+    destructor Destroy; override;
     {$IFDEF PORTUGUES}
     {:
     Procedimento chamado para remover a dependencia de um objeto de escalas que
@@ -423,8 +425,20 @@ begin
   if SP<>nil then
      SP.AddQueueItem(self);
 
-  DisplayName:=SP.Name;
   SProcessor := SP;
+
+  //DisplayName apenas avisa a colecao de que o item mudou - o nome em si sai
+  //de GetDisplayName, que le SProcessor. Por isso a atribuicao acima vem
+  //primeiro. E SP pode ser nulo: limpar a escala do item e' operacao valida, e
+  //era aqui que SP.Name estourava.
+  //DisplayName only tells the collection the item changed - the name itself
+  //comes from GetDisplayName, which reads SProcessor. That is why the
+  //assignment above comes first. And SP may be nil: clearing the item's scale
+  //is a valid operation, and this is where SP.Name used to fault.
+  if SP<>nil then
+    DisplayName:=SP.Name
+  else
+    DisplayName:=SEmpty;
 end;
 
 function TScaleQueueItem.GetDisplayName: AnsiString;
@@ -454,6 +468,18 @@ end;
 procedure TScaleQueueItem.RemoveScaleProcessor;
 begin
   SProcessor := nil;
+end;
+
+destructor TScaleQueueItem.Destroy;
+begin
+  //a escala guarda o item na sua lista: sem sair dela, a escala que viver mais
+  //que a fila escreveria no item ja liberado (RemoveScaleProcessor) ao ser destruida.
+  //the scale keeps the item in its list: without leaving it, a scale that outlives
+  //the queue would write into the freed item (RemoveScaleProcessor) when destroyed.
+  if SProcessor<>nil then
+    SProcessor.DelQueueItem(Self);
+  SProcessor := nil;
+  inherited Destroy;
 end;
 
 ////////////////////////////////////////////////////////////////////////////////

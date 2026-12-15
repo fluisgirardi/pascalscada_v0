@@ -18,6 +18,7 @@ type
   TLogoutEvent               = TNotifyEvent;
   TCanAccessEvent            = procedure(securityCode:UTF8String; var CanAccess:Boolean) of object;
   TUIDCanAccessEvent         = procedure(aUID:Integer; securityCode:UTF8String; var CanAccess:Boolean) of object;
+  TUserLoginCanAccessEvent   = procedure(aUserLogin, securityCode:UTF8String; var CanAccess:Boolean) of object;
 
   { TCustomizedUserManagement }
 
@@ -30,6 +31,7 @@ type
     FManageUsersAndGroupsEvent:TManageUsersAndGroupsEvent;
     FRegisterSecurityCode     :TRegisterSecurityCode;
     FUIDCanAccessEvent        :TUIDCanAccessEvent;
+    FUserLoginCanAccessEvent  :TUserLoginCanAccessEvent;
     FValidadeSecurityCode     :TValidadeSecurityCode;
     FCanAccessEvent           :TCanAccessEvent;
     FLogoutEvent              :TLogoutEvent;
@@ -49,6 +51,7 @@ type
     procedure RegisterSecurityCode(sc: UTF8String); override;
 
     function  CanAccess(sc:UTF8String):Boolean; override;
+    function  UserLoginCanAccess(aUserLogin, sc:UTF8String):Boolean; override;
   published
     property UID;
     property ChipCardReader;
@@ -61,6 +64,7 @@ type
 
     property SuccessfulLogin;
     property FailureLogin;
+    property UserChanged;
 
   published
     property OnCheckUserAndPass    :TCheckUserAndPasswordEvent read FCheckUserAndPasswordEvent write FCheckUserAndPasswordEvent;
@@ -72,6 +76,7 @@ type
     property OnRegisterSecurityCode:TRegisterSecurityCode      read FRegisterSecurityCode      write FRegisterSecurityCode;
     property OnCanAccess           :TCanAccessEvent            read FCanAccessEvent            write FCanAccessEvent;
     property OnUIDCanAccess        :TUIDCanAccessEvent         read FUIDCanAccessEvent         write FUIDCanAccessEvent;
+    property OnUserLoginCanAccess  :TUserLoginCanAccessEvent   read FUserLoginCanAccessEvent   write FUserLoginCanAccessEvent;
     property OnLogout              :TLogoutEvent               read FLogoutEvent               write FLogoutEvent;
   end;
 
@@ -122,13 +127,17 @@ end;
 function TCustomizedUserManagement.GetCurrentUserLogin: UTF8String;
 begin
   Result:='';
-  if FLoggedUser then
+  if FLoggedUser then begin
+    //o Login da classe base ja guardou o login; o evento e um refinamento,
+    //nao a unica fonte
+    Result:=FCurrentUserLogin;
     try
       if Assigned(FGetUserLogin) then
         FGetUserLogin(Result);
     except
-      Result:='';
+      Result:=FCurrentUserLogin;
     end;
+  end;
 end;
 
 function TCustomizedUserManagement.CanAccess(sc: UTF8String; aUID: Integer
@@ -180,6 +189,23 @@ begin
     try
       if Assigned(FCanAccessEvent) then
         FCanAccessEvent(sc,Result);
+    except
+      Result:=(Trim(sc)='');
+    end;
+end;
+
+//mesma regra do CanAccess por UID: codigo vazio passa, login vazio e'
+//"nenhum usuario" e o evento nem e' consultado.
+//same rule as CanAccess by UID: an empty code passes, an empty login is
+//"no user" and the event is not even asked.
+function TCustomizedUserManagement.UserLoginCanAccess(aUserLogin,
+  sc: UTF8String): Boolean;
+begin
+  Result:=(Trim(sc)='');
+  if Trim(aUserLogin)<>'' then
+    try
+      if Assigned(FUserLoginCanAccessEvent) then
+        FUserLoginCanAccessEvent(aUserLogin,sc,Result);
     except
       Result:=(Trim(sc)='');
     end;

@@ -1,0 +1,440 @@
+{
+  "_comment": "Manifest of www.pascalscada.com documentation pages. 'id' is the WordPress page ID (null = not created yet). Each entry has one Markdown file per language under docs/site/<lang>/<slug>.md. qTranslate-XT language codes: en, pb. 'menu' says where a NEW page goes in the site's Documentation menu: parent is the id of the parent menu item (170 = 'How to use', 908 = 'Protocol drivers'), 'after' the slug it follows; 'menu_item' is filled by the publisher once the item is created. Any `examples/<name>` in backticks in the Markdown is turned into a link to examples_base + <name> by the publisher. 'posts' lists the blog posts (docs/site/posts/<slug>.<lang>.md), published by publish_docs.py --unpublished. 'hold' (a reason) keeps a page or post out of --all and --unpublished until it is removed; naming the slug still publishes it.",
+  "languages": [
+    "en",
+    "pb"
+  ],
+  "pages": [
+    {
+      "slug": "intro",
+      "id": 901,
+      "title": {
+        "en": "Intro",
+        "pb": "Intro"
+      },
+      "menu_item": null
+    },
+    {
+      "slug": "how-install-pascalscada",
+      "id": 35,
+      "title": {
+        "en": "How to install PascalSCADA",
+        "pb": "Como instalar o PascalSCADA"
+      },
+      "menu_item": 190
+    },
+    {
+      "slug": "communication-ports",
+      "id": 167,
+      "title": {
+        "en": "Communication ports",
+        "pb": "Portas de comunicação"
+      },
+      "menu_item": 189
+    },
+    {
+      "slug": "protocol-drivers",
+      "id": 409,
+      "title": {
+        "en": "Protocol drivers – a general overview",
+        "pb": "Drivers de protocolo – visão geral"
+      },
+      "menu_item": 424
+    },
+    {
+      "slug": "s7-protocol-over-isotcp",
+      "id": 425,
+      "title": {
+        "en": "S7 Protocol over ISOTCP",
+        "pb": "Protocolo S7 sobre ISOTCP"
+      },
+      "menu_item": 438
+    },
+    {
+      "slug": "modbus-rtu-and-tcp",
+      "id": 429,
+      "title": {
+        "en": "Modbus RTU and TCP",
+        "pb": "Modbus RTU e TCP"
+      },
+      "menu_item": 437
+    },
+    {
+      "slug": "mitsubishi-melsec-tcp",
+      "id": 433,
+      "title": {
+        "en": "Mitsubishi Melsec TCP",
+        "pb": "Mitsubishi Melsec TCP"
+      },
+      "menu_item": 435
+    },
+    {
+      "slug": "west-ascii",
+      "id": 431,
+      "title": {
+        "en": "West ASCII",
+        "pb": "West ASCII"
+      },
+      "menu_item": 436
+    },
+    {
+      "slug": "tags",
+      "id": 439,
+      "title": {
+        "en": "Tags",
+        "pb": "Tags"
+      },
+      "menu_item": 441
+    },
+    {
+      "slug": "scale-processors",
+      "id": 442,
+      "title": {
+        "en": "Scale processors",
+        "pb": "Processadores de escala"
+      },
+      "menu_item": 456
+    },
+    {
+      "slug": "hmi-control-library-hcl",
+      "id": 444,
+      "title": {
+        "en": "HMI Control Library (HCl)",
+        "pb": "Biblioteca de controles HMI (HCl)"
+      },
+      "menu_item": 455
+    },
+    {
+      "slug": "security-system",
+      "id": 446,
+      "title": {
+        "en": "Security system",
+        "pb": "Sistema de segurança"
+      },
+      "menu_item": 454
+    },
+    {
+      "slug": "tmutexserver-and-tmutexclient",
+      "id": 448,
+      "title": {
+        "en": "TMutexServer and TMutexClient",
+        "pb": "TMutexServer e TMutexClient"
+      },
+      "menu_item": 453
+    },
+    {
+      "slug": "driver-redundancy",
+      "id": null,
+      "title": {
+        "en": "Driver redundancy",
+        "pb": "Redundância de drivers"
+      },
+      "menu": {
+        "parent": 170,
+        "after": "tmutexserver-and-tmutexclient"
+      },
+      "menu_item": null,
+      "hold": "driver redundancy is not in the OPM release yet"
+    },
+    {
+      "slug": "hmidbconnection",
+      "id": 450,
+      "title": {
+        "en": "HMIDBConnection",
+        "pb": "HMIDBConnection"
+      },
+      "menu_item": 452
+    },
+    {
+      "slug": "faq",
+      "id": 788,
+      "title": {
+        "en": "FAQ",
+        "pb": "FAQ"
+      }
+    },
+    {
+      "slug": "s7commplus",
+      "id": 1252,
+      "title": {
+        "en": "S7CommPlus (S7-1200/1500)",
+        "pb": "S7CommPlus (S7-1200/1500)"
+      },
+      "menu": {
+        "parent": 908,
+        "after": "s7-protocol-over-isotcp"
+      },
+      "menu_item": 1253
+    },
+    {
+      "slug": "opc-ua",
+      "id": 1305,
+      "title": {
+        "en": "OPC UA client",
+        "pb": "Cliente OPC UA"
+      },
+      "menu": {
+        "parent": 908,
+        "after": "s7commplus"
+      },
+      "menu_item": 1306
+    },
+    {
+      "slug": "opc-ua-server",
+      "id": null,
+      "title": {
+        "en": "OPC UA server (TOPCUAServer)",
+        "pb": "Servidor OPC UA (TOPCUAServer)"
+      },
+      "menu": {
+        "parent": 908,
+        "after": "opc-ua"
+      },
+      "menu_item": null,
+      "hold": "the OPC UA server is not in the OPM release yet"
+    },
+    {
+      "slug": "ethernet-ip-logix",
+      "id": null,
+      "title": {
+        "en": "EtherNet/IP – Rockwell Logix",
+        "pb": "EtherNet/IP – Rockwell Logix"
+      },
+      "menu": {
+        "parent": 908,
+        "after": "west-ascii"
+      },
+      "menu_item": null
+    },
+    {
+      "slug": "ibox",
+      "id": null,
+      "title": {
+        "en": "IBox",
+        "pb": "IBox"
+      },
+      "menu": {
+        "parent": 908,
+        "after": "ethernet-ip-logix"
+      },
+      "menu_item": null
+    },
+    {
+      "slug": "numeric-expression-tag",
+      "id": 1150,
+      "title": {
+        "en": "Numeric expression tag",
+        "pb": "Tag de expressão numérica"
+      },
+      "menu": {
+        "parent": 170,
+        "after": "tags"
+      },
+      "menu_item": 1151
+    },
+    {
+      "slug": "event-and-alarm-loggers",
+      "id": null,
+      "title": {
+        "en": "Event and alarm loggers",
+        "pb": "Registradores de eventos e alarmes"
+      },
+      "menu": {
+        "parent": 170,
+        "after": "hmi-control-library-hcl"
+      },
+      "menu_item": null
+    },
+    {
+      "slug": "flow-controls",
+      "id": null,
+      "title": {
+        "en": "Flow controls",
+        "pb": "Controles de fluxo"
+      },
+      "menu": {
+        "parent": 170,
+        "after": "event-and-alarm-loggers"
+      },
+      "menu_item": null
+    },
+    {
+      "slug": "keyboard-manager",
+      "id": null,
+      "title": {
+        "en": "On-screen keyboard",
+        "pb": "Teclado virtual"
+      },
+      "menu": {
+        "parent": 170,
+        "after": "flow-controls"
+      },
+      "menu_item": null
+    },
+    {
+      "slug": "hmi-recipe-controls",
+      "id": null,
+      "title": {
+        "en": "Recipe controls",
+        "pb": "Controles de receita"
+      },
+      "menu": {
+        "parent": 170,
+        "after": "keyboard-manager"
+      },
+      "menu_item": null
+    },
+    {
+      "slug": "writing-a-protocol-driver",
+      "id": 104,
+      "title": {
+        "en": "Writing a protocol driver",
+        "pb": "Escrevendo um driver de protocolo"
+      },
+      "menu": {
+        "parent": 908,
+        "after": "protocol-drivers"
+      },
+      "menu_item": 1105
+    },
+    {
+      "slug": "expressions-in-properties",
+      "id": 1134,
+      "title": {
+        "en": "Expressions in the Object Inspector",
+        "pb": "Expressões no Object Inspector"
+      },
+      "menu": {
+        "parent": 170,
+        "after": "numeric-expression-tag"
+      },
+      "menu_item": 1135
+    },
+    {
+      "slug": "logging",
+      "id": 1313,
+      "title": {
+        "en": "Logging (TpSCADALogger)",
+        "pb": "Log (TpSCADALogger)"
+      },
+      "menu": {
+        "parent": 170,
+        "after": "expressions-in-properties"
+      },
+      "menu_item": 1314,
+      "hold": "the logging facility is not in the OPM release yet"
+    },
+    {
+      "slug": "download",
+      "id": 10,
+      "title": {
+        "en": "Download",
+        "pb": "Download"
+      },
+      "menu_item": 13
+    },
+    {
+      "slug": "services",
+      "id": 1329,
+      "title": {
+        "en": "Services",
+        "pb": "Serviços"
+      },
+      "menu_item": 1341
+    },
+    {
+      "slug": "services-supervisory-applications",
+      "id": 1330,
+      "title": {
+        "en": "Supervisory applications",
+        "pb": "Aplicações de supervisão"
+      },
+      "menu_item": 1342,
+      "menu": {
+        "parent": 1341,
+        "after": "services"
+      }
+    },
+    {
+      "slug": "services-protocol-drivers",
+      "id": 1331,
+      "title": {
+        "en": "Protocol drivers and integrations",
+        "pb": "Drivers de protocolo e integrações"
+      },
+      "menu_item": 1343,
+      "menu": {
+        "parent": 1341,
+        "after": "services-supervisory-applications"
+      }
+    },
+    {
+      "slug": "services-support-and-training",
+      "id": 1332,
+      "title": {
+        "en": "Support and training",
+        "pb": "Suporte e treinamento"
+      },
+      "menu_item": 1344,
+      "menu": {
+        "parent": 1341,
+        "after": "services-request-a-quote"
+      }
+    },
+    {
+      "slug": "services-request-a-quote",
+      "id": 1333,
+      "title": {
+        "en": "Request a quote",
+        "pb": "Pedido de orçamento"
+      },
+      "menu_item": 1345,
+      "menu": {
+        "parent": 1341,
+        "after": "services-protocol-drivers"
+      }
+    },
+    {
+      "slug": "privacy-policy",
+      "id": 1350,
+      "title": {
+        "en": "Privacy policy",
+        "pb": "Política de privacidade"
+      },
+      "menu_item": null
+    },
+    {
+      "slug": "terms-of-service",
+      "id": 1351,
+      "title": {
+        "en": "Terms of service",
+        "pb": "Termos de serviço"
+      },
+      "menu_item": null
+    }
+  ],
+  "menu_parents": {
+    "how-to-use": 170,
+    "protocol-drivers": 908,
+    "services": 1341
+  },
+  "examples_base": "https://github.com/fluisgirardi/pascalscada_v0/tree/master/examples/",
+  "posts": [
+    {
+      "slug": "pascalscada-is-alive",
+      "id": null,
+      "title": {
+        "en": "PascalSCADA is alive",
+        "pb": "O PascalSCADA está vivo"
+      }
+    },
+    {
+      "slug": "pascalscada-0-8",
+      "id": null,
+      "title": {
+        "en": "PascalSCADA 0.8",
+        "pb": "PascalSCADA 0.8"
+      }
+    }
+  ]
+}

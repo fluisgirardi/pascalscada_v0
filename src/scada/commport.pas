@@ -21,11 +21,38 @@ unit CommPort;
 interface
 
 uses
-  Commtypes, Classes, MessageSpool, CrossEvent, SyncObjs, crossthreads
+  Commtypes, Classes, MessageSpool, CrossEvent, SyncObjs, crossthreads, fgl, pscadalog
   {$IFNDEF FPC}, Windows{$ENDIF}
   {$IF defined(WIN32) or defined(WIN64)}, windows{$IFEND};
 
 type
+
+  {$IFDEF PORTUGUES}
+  {:
+  Contexto de um evento de porta (erro de comunicação ou abertura/fechamento)
+  pendente de execução na thread principal. Cada mensagem drenada da fila vira
+  um destes, permitindo que vários sejam entregues em um único Synchronize.
+  }
+  {$ELSE}
+  {:
+  Context of one port event (comm error or open/close) pending execution on
+  the main thread. Each message drained from the queue becomes one of these,
+  allowing several to be delivered in a single Synchronize call.
+  }
+  {$ENDIF}
+  TCommEventKind = (cekCommError, cekPortEvent);
+
+  TCommEventContext = class
+  public
+    Kind:TCommEventKind;
+    ErrorEvent:TCommPortErrorEvent;
+    Error:TIOResult;
+    PortEvent:TNotifyEvent;
+    Owner:TObject;
+    procedure RunOnMainThread;
+  end;
+
+  TCommEventContextList = specialize TFPGObjectList<TCommEventContext>;
   {$IF defined(WIN32) or defined(WIN64)}
   TPortUniqueID = WINDOWS.LONGLONG;
   {$ELSE}
@@ -52,15 +79,13 @@ type
   private
     PMsg:TMSMsg;
     FOwner:TComponent;
-    FEvent:Pointer;
-    FError:TIOResult;
     FDoSomethingEvent:TCrossEvent;
     FSpool:TMessageSpool;
+    FPendingEvents:TCommEventContextList;
     procedure DoSomething;
     procedure WaitToDoSomething;
 
-    procedure SyncCommErrorEvent;
-    procedure SyncPortEvent;
+    procedure FlushPendingEvents;
   protected
     procedure Loop; override;
   public
@@ -158,8 +183,6 @@ type
     FReadRetries: Cardinal;
     FWriteRetries: Cardinal;
 
-    FTraffic_receiver_1 :AnsiString;
-    FTraffic_receiver_2 :AnsiString;
     FTraffic_receiver :AnsiString;
     FTraffic_send :AnsiString;
 
@@ -403,6 +426,20 @@ type
     //: Notifies the OnCommPortDisconnected event when a connection is lost (usefull in TCP/IP)
     {$ENDIF}
     procedure DoPortDisconnected(sender:TObject); virtual;
+  private
+    //redundancy: the port is closed while none of its drivers may use the device
+    FStandby:Boolean;
+    FStandbyCS:SyncObjs.TCriticalSection;   //serializes SetActive and UpdateDeviceUse
+    FProtocolsCS:SyncObjs.TCriticalSection; //guards FDrivers (read off the main thread)
+    FDrivers:array of TComponent;           //the protocol drivers linked, whichever list holds them
+    function  DriversNeedTheDevice:Boolean;
+    function  MasterReachesTheDevice:Boolean;
+  private
+    //what the events told of the master's connection while standing by (0/1)
+    FMirrorShown:LongInt;
+    procedure ShowMirror(Closing:Boolean);
+    procedure MirrorDisconnected;
+    procedure DoSetActive(v:Boolean);
   protected
     {$IFDEF PORTUGUES}
     //: Variável responsável por armazenar o estado atual do driver
@@ -601,6 +638,25 @@ type
     }
     {$ENDIF}
     procedure RefreshLastOSError;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Descricao curta da porta nas mensagens de log (ex.: '192.168.0.1:502 TCP',
+    'COM1 19200 8N1'). Vazio na classe base.
+    }
+    {$ELSE}
+    {:
+    Short description of the port in the log messages (e.g. '192.168.0.1:502
+    TCP', 'COM1 19200 8N1'). Empty in the base class.
+    }
+    {$ENDIF}
+    function LogDescription:String; virtual;
+
+    //: Posts the bytes of an I/O command to the log (lcComm, llTrace).
+    procedure LogIOTraffic(cmd:TIOCommand; const Packet:TIOPacket);
+
+    //: Posts a connection message (lcConnection) with the port description.
+    procedure LogConnection(Level:TpSCADALogLevel; const Msg:String; WithOSError:Boolean = false);
 
     {$IFDEF PORTUGUES}
     //: Evento chamado quando uma falha de leitura ocorre na porta de comunicação.
@@ -901,6 +957,44 @@ type
 
     {$IFDEF PORTUGUES}
     {:
+    Se a porta deste processo esta' de fato aberta (o que decide se ha' I/O).
+    Difere de ReallyActive so' em espera (redundancia): aqui e' falso, la' e' o
+    estado da conexao do mestre. Uma porta concreta sobrescreve este, nao
+    ReallyActive.
+    }
+    {$ELSE}
+    {:
+    Whether the port of this process is really open (what decides whether there
+    is I/O). It differs from ReallyActive only in standby (redundancy): false
+    here, the state of the master's connection there. A concrete port overrides
+    this one, not ReallyActive.
+    }
+    {$ENDIF}
+    function LocalReallyActive:Boolean; virtual;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Espera ate @code(TimeoutMs) milisegundos por dados para ler, SEM consumi-los e SEM
+    contar como erro de comunicacao se nada chegar. Permite a um driver que recebe
+    mensagens espontaneas do equipamento (ex.: notificacoes do S7CommPlus) verificar se
+    ha algo antes de iniciar uma leitura bloqueante. Retorna verdadeiro se ha dados
+    disponiveis. A implementacao padrao retorna sempre verdadeiro (sem como saber, deixa
+    a leitura normal decidir).
+    }
+    {$ELSE}
+    {:
+    Waits up to @code(TimeoutMs) milliseconds for data to read, WITHOUT consuming it
+    and WITHOUT counting as a communication error if nothing arrives. Lets a driver
+    that receives unsolicited messages from the device (e.g. S7CommPlus notifications)
+    check whether there is anything before starting a blocking read. Returns true if
+    data is available. The default implementation always returns true (no way to know,
+    so the normal read decides).
+    }
+    {$ENDIF}
+    function WaitForData(TimeoutMs:LongInt):Boolean; virtual;
+
+    {$IFDEF PORTUGUES}
+    {:
     Encerra o handle da porta aberta e abre um novo handle.
     }
     {$ELSE}
@@ -1016,6 +1110,58 @@ type
     // variavel onde vai ser armazenado do bytes de recebimento e envio para amostra
     property Traffic_receiver:AnsiString read FTraffic_receiver;
     property Traffic_send:AnsiString read FTraffic_send;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Redundancia: confere de novo se algum driver ligado a esta porta pode usar o
+    equipamento (ver TProtocolDriver.DeviceAccessAllowed). Se nenhum pode, a
+    porta fecha a conexao e fica em espera (RedundancyStandby), sem mudar Active;
+    quando um deles pode de novo, a porta reabre se Active for verdadeiro. Os
+    drivers chamam isto quando o papel deles muda; nao chame segurando as travas
+    de um driver.
+    }
+    {$ELSE}
+    {:
+    Redundancy: checks again whether any driver linked to this port may use the
+    device (see TProtocolDriver.DeviceAccessAllowed). If none may, the port
+    closes its connection and stands by (RedundancyStandby), Active unchanged;
+    when one of them may again, the port reopens if Active is true. Drivers call
+    this when their role changes; do not call it holding the locks of a driver.
+    }
+    {$ENDIF}
+    procedure UpdateDeviceUse;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Redundancia: o estado da conexao do mestre mudou (chamado pelos drivers).
+    Numa porta em espera os eventos seguem ReallyActive: OnCommPortOpened quando
+    o mestre alcanca o equipamento, OnCommPortDisconnected quando o perde (ou
+    some), OnCommPortClosed quando Active vira falso.
+    }
+    {$ELSE}
+    {:
+    Redundancy: the state of the master's connection changed (called by the
+    drivers). On a port that stands by the events follow ReallyActive:
+    OnCommPortOpened when the master reaches the device,
+    OnCommPortDisconnected when it loses it (or goes away), OnCommPortClosed
+    when Active turns false.
+    }
+    {$ENDIF}
+    procedure MasterDeviceStateChanged;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Verdadeiro enquanto todos os drivers desta porta seguem outro processo
+    (redundancia): a porta fica fechada mesmo com Active verdadeiro e
+    ReallyActive retorna falso.
+    }
+    {$ELSE}
+    {:
+    True while every driver of this port follows another process (redundancy):
+    the port stays closed even with Active true and ReallyActive returns false.
+    }
+    {$ENDIF}
+    property RedundancyStandby:Boolean read FStandby;
   end;
 
 {$IFNDEF FPC}
@@ -1025,7 +1171,20 @@ const
 
 implementation
 
-uses SysUtils, ProtocolDriver, hsstrings, crossdatetime, pascalScadaMTPCPU;
+uses SysUtils, ProtocolDriver, hsstrings, pascalScadaMTPCPU;
+
+function IOResultName(res:TIOResult):String;
+begin
+  case res of
+    iorOK:        Result := 'iorOK';
+    iorTimeOut:   Result := 'iorTimeOut';
+    iorNotReady:  Result := 'iorNotReady';
+    iorNone:      Result := 'iorNone';
+    iorPortError: Result := 'iorPortError';
+  else
+    Result := 'iorUnknown';
+  end;
+end;
 
 ////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////
@@ -1040,6 +1199,7 @@ begin
   FOwner:=AOwner;
   FSpool:=TMessageSpool.Create;
   FDoSomethingEvent:=TCrossEvent.Create(true, false);
+  FPendingEvents:=TCommEventContextList.Create(true);
 end;
 
 destructor TEventNotificationThread.Destroy;
@@ -1047,6 +1207,7 @@ begin
   inherited Destroy;
   FreeAndNil(FDoSomethingEvent);
   FreeAndNil(FSpool);
+  FreeAndNil(FPendingEvents);
 end;
 
 procedure TEventNotificationThread.DoSomething;
@@ -1070,6 +1231,7 @@ procedure TEventNotificationThread.Loop;
 var
   AtMainThread:Boolean;
   evt:TNotifyEvent;
+  Ctx:TCommEventContext;
 begin
   //try
     WaitToDoSomething;
@@ -1077,25 +1239,37 @@ begin
       case PMsg.MsgID of
         PSM_COMMERROR:
         begin
-          FEvent:=PMsg.wParam;
-          FError:=TIOResult(PtrUint(PMsg.lParam));
-          Synchronize(@SyncCommErrorEvent);
-          Dispose(PCommPortErrorEvent(FEvent));
+          Ctx:=TCommEventContext.Create;
+          Ctx.Kind:=cekCommError;
+          Ctx.ErrorEvent:=PCommPortErrorEvent(PMsg.wParam)^;
+          Ctx.Error:=TIOResult(PtrUint(PMsg.lParam));
+          FPendingEvents.Add(Ctx);
+          Dispose(PCommPortErrorEvent(PMsg.wParam));
         end;
         PSM_PORT_EVENT:begin
-          FEvent:=PMsg.wParam;
           AtMainThread:=PMsg.lParam<>nil;
-          if AtMainThread then
-            Synchronize(@SyncPortEvent)
-          else begin
-            evt:=PNotifyEvent(FEvent)^;
+          if AtMainThread then begin
+            Ctx:=TCommEventContext.Create;
+            Ctx.Kind:=cekPortEvent;
+            Ctx.PortEvent:=PNotifyEvent(PMsg.wParam)^;
+            Ctx.Owner:=FOwner;
+            FPendingEvents.Add(Ctx);
+          end else begin
+            evt:=PNotifyEvent(PMsg.wParam)^;
             if Assigned(evt) then
               evt(nil);
           end;
-          Dispose(PNotifyEvent(FEvent));
+          Dispose(PNotifyEvent(PMsg.wParam));
         end;
       end;
     end;
+
+    //entrega todos os eventos pendentes em uma unica ida a thread principal,
+    //em vez de uma chamada Synchronize bloqueante por mensagem.
+    //delivers all pending events in a single trip to the main thread,
+    //instead of one blocking Synchronize call per message.
+    if FPendingEvents.Count>0 then
+      Synchronize(@FlushPendingEvents);
   //except
   //  on e:Exception do begin
   //    {$IFDEF FDEBUG}
@@ -1131,27 +1305,24 @@ begin
   DoSomething;
 end;
 
-procedure TEventNotificationThread.SyncCommErrorEvent;
+procedure TEventNotificationThread.FlushPendingEvents;
 var
-  ievt:TCommPortErrorEvent;
+  i:LongInt;
 begin
-  if FEvent=nil then exit;
   try
-    ievt:=TCommPortErrorEvent(FEvent^);
-    ievt(FError);
+    if Terminated then exit;
+    for i:=0 to FPendingEvents.Count-1 do
+      FPendingEvents[i].RunOnMainThread;
   finally
+    FPendingEvents.Clear;
   end;
 end;
 
-procedure TEventNotificationThread.SyncPortEvent;
-var
-  ievt:TNotifyEvent;
+procedure TCommEventContext.RunOnMainThread;
 begin
-  if FEvent=nil then exit;
-  try
-    ievt:=TNotifyEvent(FEvent^);
-    ievt(FOwner);
-  finally
+  case Kind of
+    cekCommError: if Assigned(ErrorEvent) then ErrorEvent(Error);
+    cekPortEvent: if Assigned(PortEvent) then PortEvent(Owner);
   end;
 end;
 
@@ -1174,6 +1345,8 @@ begin
   FWriteRetries:=3;
   PIOCmdCS := SyncObjs.TCriticalSection.Create;
   PLockCS  := SyncObjs.TCriticalSection.Create;
+  FStandbyCS := SyncObjs.TCriticalSection.Create;
+  FProtocolsCS := SyncObjs.TCriticalSection.Create;
   PLockEvent := TCrossEvent.Create(True, True);
   PUnlocked:=0;
   PClearBufOnErr := true;
@@ -1186,19 +1359,47 @@ end;
 destructor TCommPortDriver.Destroy;
 var
   c:LongInt;
+  protocolosACopia:array of TComponent;
+  avisadosACopia:IPortDriverEventNotificationArray;
 begin
-  for c:=0 to High(Protocols) do
-    TProtocolDriver(Protocols[c]).CommunicationPort := nil;
-  for c:=0 to High(EventInterfaces) do
-    EventInterfaces[c].DoPortRemoved(self);
+  //avisar um driver faz ele soltar esta porta, e soltar chama DelProtocol, que
+  //troca o ultimo pela posicao removida e encurta o vetor. Percorrendo o vetor
+  //original o laco deixava para tras o driver que tinha sido movido - que
+  //ficava com um ponteiro para esta porta, ja' destruida - e passava do fim
+  //dele. Avisa-se sobre uma copia, e o original vai se esvaziando sozinho.
+  //notifying a driver makes it release this port, and releasing calls
+  //DelProtocol, which swaps the last entry into the removed slot and shrinks
+  //the array. Walking the original array left behind the driver that had been
+  //moved - holding a pointer to this very port, already gone - and ran past
+  //its end. The notification walks a copy, and the original empties itself.
+  protocolosACopia:=Copy(Protocols, 0, Length(Protocols));
+  for c:=0 to High(protocolosACopia) do
+    TProtocolDriver(protocolosACopia[c]).CommunicationPort := nil;
+  SetLength(protocolosACopia, 0);
+
+  avisadosACopia:=Copy(EventInterfaces, 0, Length(EventInterfaces));
+  for c:=0 to High(avisadosACopia) do
+    avisadosACopia[c].DoPortRemoved(self);
+  SetLength(avisadosACopia, 0);
   PEventUpdater.Terminate;
   while PEventUpdater.WaitEnd(1)<>wrSignaled do
     Sleep(1);
   PEventUpdater.Destroy;
   Active := false;
+
+  //o registro de trafego ficava aberto: destruir a porta com ele ligado
+  //abandonava o TFileStream e o descritor de arquivo. Tem que vir antes de
+  //PIOCmdCS, que e' onde SetLogActions entra.
+  //the traffic log was left open: destroying the port with it on abandoned the
+  //TFileStream and the file descriptor. This has to come before PIOCmdCS,
+  //which is what SetLogActions enters.
+  LogIOActions := false;
+
   SetLength(Protocols,0);
   PIOCmdCS.Destroy;
   PLockCS.Destroy;
+  FreeAndNil(FStandbyCS);
+  FreeAndNil(FProtocolsCS);
   PLockEvent.Destroy;
   inherited Destroy;
 end;
@@ -1238,6 +1439,18 @@ begin
       SetLength(Protocols,c+1);
       Protocols[c] := Prot;
     end;
+    //a protocol driver goes to EventInterfaces (it implements the notifications): the
+    //redundancy needs the drivers themselves
+    if Prot is TProtocolDriver then begin
+      FProtocolsCS.Enter;
+      try
+        c:=Length(FDrivers);
+        SetLength(FDrivers, c+1);
+        FDrivers[c]:=Prot;
+      finally
+        FProtocolsCS.Leave;
+      end;
+    end;
   end;
 end;
 
@@ -1270,6 +1483,18 @@ begin
       Protocols[c] := Protocols[High(Protocols)];
       SetLength(Protocols,High(Protocols));
     end;
+  end;
+
+  FProtocolsCS.Enter;
+  try
+    for c:=0 to High(FDrivers) do
+      if FDrivers[c]=Prot then begin
+        FDrivers[c]:=FDrivers[High(FDrivers)];
+        SetLength(FDrivers, High(FDrivers));
+        break;
+      end;
+  finally
+    FProtocolsCS.Leave;
   end;
 end;
 
@@ -1307,9 +1532,14 @@ begin
 end;
 
 procedure TCommPortDriver.CommError(WriteCmd:Boolean; Error:TIOResult);
+const
+  What:array[Boolean] of String = ('read', 'write');
 var
   evt:TCommPortErrorEvent;
 begin
+  if PSLogWants(lcComm, llWarning) then
+    PSLog(Self, lcComm, llWarning, What[WriteCmd]+' failed: '+IOResultName(Error));
+
   if WriteCmd then begin
     evt := @DoWriteError
   end else begin
@@ -1342,6 +1572,7 @@ end;
 procedure TCommPortDriver.CommPortOpenError;
 begin
   if [csDestroying]*ComponentState<>[] then exit;
+  LogConnection(llError, 'open failed', true);
 
   if MainThreadID=GetCurrentThreadId then
     DoPortOpenError(self)
@@ -1368,6 +1599,7 @@ end;
 procedure TCommPortDriver.CommPortCloseError;
 begin
   if [csDestroying]*ComponentState<>[] then exit;
+  LogConnection(llError, 'close failed', true);
 
   if MainThreadID=GetCurrentThreadId then
     DoPortCloseError(self)
@@ -1380,6 +1612,7 @@ var
   c:LongInt;
 begin
   if [csDestroying]*ComponentState<>[] then exit;
+  LogConnection(llWarning, 'connection lost', true);
 
   if MainThreadID=GetCurrentThreadId then
     DoPortDisconnected(Self)
@@ -1494,7 +1727,77 @@ begin
   end;
 end;
 
+function TCommPortDriver.WaitForData(TimeoutMs:LongInt):Boolean;
+begin
+  Result := true;
+end;
+
 function TCommPortDriver.ReallyActive:Boolean;
+begin
+  //in standby the device is reached by the master, in another process: that is what shows
+  if FStandby then
+    Result:=PActive and MasterReachesTheDevice
+  else
+    Result:=LocalReallyActive;
+end;
+
+function TCommPortDriver.MasterReachesTheDevice:Boolean;
+var
+  c:LongInt;
+begin
+  Result:=false;
+  if FProtocolsCS=nil then exit;
+  FProtocolsCS.Enter;
+  try
+    for c:=0 to High(FDrivers) do
+      if TProtocolDriver(FDrivers[c]).DeviceConnected then
+        exit(true);
+  finally
+    FProtocolsCS.Leave;
+  end;
+end;
+
+procedure TCommPortDriver.MasterDeviceStateChanged;
+begin
+  if [csDestroying, csDesigning]*ComponentState<>[] then exit;
+  ShowMirror(false);
+end;
+
+procedure TCommPortDriver.ShowMirror(Closing:Boolean);
+var
+  shown:Boolean;
+begin
+  if not FStandby then exit;
+  shown:=PActive and MasterReachesTheDevice;
+  //only a change is told, whoever sees it first
+  if InterLockedExchange(FMirrorShown, Ord(shown))=Ord(shown) then exit;
+  if shown then begin
+    LogConnection(llInfo, 'standby: the master reaches the device');
+    CommPortOpened;
+  end else if Closing then
+    CommPortClose
+  else begin
+    LogConnection(llWarning, 'standby: the master does not reach the device');
+    MirrorDisconnected;
+  end;
+end;
+
+procedure TCommPortDriver.MirrorDisconnected;
+var
+  c:LongInt;
+begin
+  //as CommPortDisconected, without its log: there is no OS error of this process to tell
+  if [csDestroying]*ComponentState<>[] then exit;
+  if MainThreadID=GetCurrentThreadId then
+    DoPortDisconnected(Self)
+  else
+    PEventUpdater.DoCommPortEvent(@DoPortDisconnected, true);
+  for c:=0 to High(EventInterfaces) do
+    if ntePortDisconnected in EventInterfaces[c].NotifyThisEvents then
+      PEventUpdater.DoCommPortEvent(EventInterfaces[c].GetPortDisconnectedEvent, false);
+end;
+
+function TCommPortDriver.LocalReallyActive:Boolean;
 begin
   if [csDesigning]*ComponentState<>[] then begin
     if FExclusiveDevice then begin
@@ -1503,7 +1806,7 @@ begin
       Result:=PActive;
     end;
   end else
-    Result:=PActive;
+    Result:=PActive and not FStandby;
 end;
 
 procedure TCommPortDriver.RenewHandle;
@@ -1517,8 +1820,6 @@ begin
 end;
 
 procedure TCommPortDriver.SetActive(v:Boolean);
-var
-   x:boolean;
 begin
   //se esta carregando as propriedades
   //if it is being loading.
@@ -1526,6 +1827,20 @@ begin
     FReadActive := v;
     exit;
   end;
+
+  if FStandbyCS=nil then exit; //destroyed already (Destroy sets Active after the end)
+  FStandbyCS.Enter;
+  try
+    DoSetActive(v);
+  finally
+    FStandbyCS.Leave;
+  end;
+end;
+
+procedure TCommPortDriver.DoSetActive(v:Boolean);
+var
+   x:boolean;
+begin
 
   //evita a abertura/fechamento da porta em edição, quando um dispositivo
   //e de uso exclusivo (porta serial).
@@ -1540,6 +1855,12 @@ begin
     end else begin
       PActive := false;
     end;
+  end else if FStandby then begin
+    //the drivers follow another process: what is asked is kept, the device stays closed
+    //(it was closed when the standby began) until one of them may use it
+    PActive:=v;
+    //the events still follow ReallyActive, which shows the master's connection
+    ShowMirror(not v);
   end else begin
     if v then begin
        InternalPortStart(x);
@@ -1548,6 +1869,54 @@ begin
        InternalPortStop(x);
        PActive:=x=false
     end;
+  end;
+end;
+
+function TCommPortDriver.DriversNeedTheDevice:Boolean;
+var
+  c:LongInt;
+begin
+  FProtocolsCS.Enter;
+  try
+    //a port with no driver is used by whoever opened it
+    Result:=Length(FDrivers)=0;
+    for c:=0 to High(FDrivers) do
+      if TProtocolDriver(FDrivers[c]).DeviceAccessAllowed then
+        exit(true);
+  finally
+    FProtocolsCS.Leave;
+  end;
+end;
+
+procedure TCommPortDriver.UpdateDeviceUse;
+var
+  standby, x:Boolean;
+begin
+  if (FStandbyCS=nil) or ([csDestroying, csDesigning]*ComponentState<>[]) then exit;
+  FStandbyCS.Enter;
+  try
+    standby:=not DriversNeedTheDevice;
+    if standby=FStandby then exit;
+    //ReallyActive turns false first: no new I/O starts on a port about to close
+    FStandby:=standby;
+    //while the form is loaded PActive is still false: Loaded opens it (or not)
+    if PActive and not (FExclusiveDevice and (csDesigning in ComponentState)) then begin
+      if standby then begin
+        LogConnection(llInfo, 'standby: the drivers of this port follow another process');
+        InternalPortStop(x);
+        //closed (that was told): from now on the events show the master's connection
+        InterLockedExchange(FMirrorShown, 0);
+        ShowMirror(false);
+      end else begin
+        LogConnection(llInfo, 'standby ends: a driver of this port may use the device');
+        InterLockedExchange(FMirrorShown, 0);
+        InternalPortStart(x);
+        PActive:=x;
+      end;
+    end else
+      InterLockedExchange(FMirrorShown, 0);
+  finally
+    FStandbyCS.Leave;
   end;
 end;
 
@@ -1603,7 +1972,7 @@ begin
 
     PIOCmdCS.Enter;
     InIOCmdCS:=true;
-    if (not ReallyActive) then
+    if (not LocalReallyActive) then
        exit;
 
     if Assigned(OnBegin) then
@@ -1692,11 +2061,6 @@ begin
 
     PIOCmdCS.Enter;
     InIOCmdCS:=true;
-    //if (not ReallyActive) then
-       //exit;
-
-    if Assigned(OnBegin) then
-      OnBegin(Self);
 
     inc(PPacketID);
 
@@ -1719,8 +2083,20 @@ begin
     PPacket^.Res2 := nil;
     SetLength(PPacket^.BufferToRead,BytesToRead);
 
-    if (not ReallyActive) then
-    exit;
+    if (not LocalReallyActive) then
+      exit;
+
+    //o aviso de comeco solta a secao critica de quem chamou, e o de fim a
+    //retoma: os dois tem que andar juntos. Ficava antes do teste acima, entao
+    //com a porta fechada o comeco era dado e o fim nunca vinha - uma vez por
+    //ciclo de varredura, enquanto o equipamento estivesse fora do ar.
+    //the begin notification releases the caller's critical section and the end
+    //one takes it back: the two must travel together. It used to sit before the
+    //test above, so with the port closed the begin was given and the end never
+    //came - once per scan cycle, for as long as the device stayed down.
+    if Assigned(OnBegin) then
+      OnBegin(Self);
+
     //executes the I/O command.
     InternalIOCommand(Cmd,@PPacket^);
 
@@ -1754,7 +2130,7 @@ begin
   try
      PIOCmdCS.Enter;
      //verify if the communication port is active.
-     if ReallyActive then begin
+     if LocalReallyActive then begin
        //try
          //executes the I/O command.
          IOCommand(cmd,Packet);
@@ -1772,6 +2148,8 @@ begin
      end;
      // dados de bytes
      Traffic(cmd, Packet^);
+     if PSLogWants(lcComm, llTrace) then
+       LogIOTraffic(cmd, Packet^);
      if FLogActions then
        LogAction(cmd, Packet^);
   finally
@@ -1785,9 +2163,10 @@ begin
      PIOCmdCS.Enter;
      PortStart(ok);
      RefreshLastOSError;
-     if Ok then
-       CommPortOpened
-     else
+     if Ok then begin
+       LogConnection(llInfo, 'port started');
+       CommPortOpened;
+     end else
        CommPortOpenError;
   finally
      PIOCmdCS.Leave;
@@ -1800,9 +2179,10 @@ begin
      PIOCmdCS.Enter;
      PortStop(ok);
      RefreshLastOSError;
-     if Ok then
-       CommPortClose
-     else
+     if Ok then begin
+       LogConnection(llInfo, 'port stopped');
+       CommPortClose;
+     end else
        CommPortCloseError;
   finally
      PIOCmdCS.Leave;
@@ -1878,7 +2258,7 @@ begin
       FLogFileStream:=TFileStream.Create(FLogFile,fmOpenReadWrite+fmShareDenyWrite);
       FLogFileStream.Position:=FLogFileStream.Size;
     end else
-      FLogFileStream.Destroy;
+      FreeAndNil(FLogFileStream);
     canopen:=true;
   finally
     FLogActions:=Log and canopen;
@@ -1949,7 +2329,7 @@ begin
 
   try
     FS:=TStringStream.Create('');
-    timestamp := FormatDateTime('mmm-dd hh:nn:ss.zzz',CrossNow);
+    timestamp := FormatDateTime('mmm-dd hh:nn:ss.zzz',Now);
     if cmd=iocRead then begin
       fs.WriteString(timestamp+', '+TranslateCmdName(cmd)+', Result='+TranslateResultName(Packet.ReadIOResult) +', Received: '+bufferToHex(Packet.BufferToRead)+LineEnding);
     end;
@@ -1974,6 +2354,51 @@ begin
 end;
 
 // efetua amostragem do trafefgo recebidos e enviados //////////////////////////
+function TCommPortDriver.LogDescription:String;
+begin
+  Result := '';
+end;
+
+procedure TCommPortDriver.LogConnection(Level:TpSCADALogLevel; const Msg:String;
+  WithOSError:Boolean);
+var
+  s, d:String;
+begin
+  if not PSLogWants(lcConnection, Level) then exit;
+  s := Msg;
+  d := LogDescription;
+  if d<>'' then s := s+' ('+d+')';
+  if WithOSError and (FLastOSErrorNumber<>0) then
+    s := s+Format(': OS error %d, %s', [FLastOSErrorNumber, Trim(FLastOSErrorMessage)]);
+  PSLog(Self, lcConnection, Level, s);
+end;
+
+procedure TCommPortDriver.LogIOTraffic(cmd:TIOCommand; const Packet:TIOPacket);
+
+  procedure LogWrite;
+  begin
+    PSLog(Self, lcComm, llTrace,
+          Format('TX %d/%d %s', [Packet.Written, Packet.ToWrite, IOResultName(Packet.WriteIOResult)]),
+          Copy(Packet.BufferToWrite, 0, Packet.Written));
+  end;
+
+  procedure LogRead;
+  begin
+    PSLog(Self, lcComm, llTrace,
+          Format('RX %d/%d %s', [Packet.Received, Packet.ToRead, IOResultName(Packet.ReadIOResult)]),
+          Copy(Packet.BufferToRead, 0, Packet.Received));
+  end;
+
+begin
+  //in the order the port did them
+  case cmd of
+    iocWrite:     LogWrite;
+    iocRead:      LogRead;
+    iocWriteRead: begin LogWrite; LogRead; end;
+    iocReadWrite: begin LogRead; LogWrite; end;
+  end;
+end;
+
 procedure  TCommPortDriver.Traffic(cmd:TIOCommand; Packet:TIOPacket);
   function bufferToHex(Buf:BYTES):AnsiString;
   var
@@ -1985,16 +2410,21 @@ procedure  TCommPortDriver.Traffic(cmd:TIOCommand; Packet:TIOPacket);
   end;
 
 begin
-    if cmd=iocRead then begin
-      FTraffic_receiver_1 :=  bufferToHex(Packet.BufferToRead);
-    end;
+  //estas duas propriedades mostram o que passou pelo fio no ultimo comando.
+  //Antes, o trecho lido era guardado em dois acumuladores que nunca eram
+  //limpos e depois emendados, entao uma leitura pura seguida de um escreve-le
+  //mostrava os dois quadros grudados; e iocWrite e iocReadWrite nao
+  //atualizavam nada, deixando a tela com o quadro do comando anterior.
+  //these two properties show what went over the wire on the last command.
+  //Before, the part read was kept in two accumulators that were never cleared
+  //and then concatenated, so a plain read followed by a write-read showed both
+  //frames glued together; and iocWrite and iocReadWrite updated nothing,
+  //leaving the previous command's frame on screen.
+  if cmd in [iocWrite, iocWriteRead, iocReadWrite] then
+    FTraffic_send := bufferToHex(Packet.BufferToWrite);
 
-    if cmd=iocWriteRead then begin
-      FTraffic_send := bufferToHex(Packet.BufferToWrite);
-      FTraffic_receiver_2 :=  bufferToHex(Packet.BufferToRead);
-
-    end;
-    FTraffic_receiver := FTraffic_receiver_2 + FTraffic_receiver_1;
+  if cmd in [iocRead, iocWriteRead, iocReadWrite] then
+    FTraffic_receiver := bufferToHex(Packet.BufferToRead);
 end;
 
 end.

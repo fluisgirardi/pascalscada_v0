@@ -27,7 +27,7 @@ type
     RefCount:Cardinal;
     MinScanTime:Cardinal;
     Value:Double;
-    TimeStamp:TDateTime;
+    ClkMonoTStamp:QWord;
     LastReadResult:TProtocolIOResult;
   end;
 
@@ -62,7 +62,7 @@ type
   }
   TPID20xRegister = Record
     RefCount:Cardinal;
-    TimeStamp:TDateTime;
+    ClkMonoTStamp:QWord;
     LastReadResult:TProtocolIOResult;
     MinScantime:Cardinal;
 
@@ -123,7 +123,7 @@ type
   }
   TPID203Register = record
     RefCount:Cardinal;
-    TimeStamp:TDateTime;
+    ClkMonoTStamp:QWord;
     LastReadResult:TProtocolIOResult;
     MinScantime:Cardinal;
 
@@ -227,13 +227,15 @@ type
   public
     //constructor Create(AOwner:TComponent); override;
     destructor  Destroy; override;
+    //: @seealso(TProtocolDriver.SizeOfTag)
+    function  SizeOfTag(aTag:TTag; isWrite:Boolean; var ProtocolTagType:TProtocolTagType):BYTE; override;
   published
     { Published declarations }
   end;
 
 implementation
 
-uses PLCTagNumber, dateutils, math, hsstrings, crossdatetime;
+uses PLCTagNumber, dateutils, math, hsstrings;
 
 destructor  TIBoxDriver.Destroy;
 begin
@@ -414,6 +416,12 @@ begin
     if not (PLCStation in [0..255]) then exit;
     if not (MemAddress in [0,96,168,200..205,247]) then exit;
 
+    //sem zerar, found chega aqui com lixo da pilha: uma estacao que nao esta
+    //na lista podia passar do teste abaixo e indexar PStations fora da faixa.
+    //without clearing it, found arrives holding stack garbage: a station that
+    //is not on the list could get past the test below and index PStations out
+    //of range.
+    found := false;
     h:=High(PStations);
     for plc := 0 to h do
       if PStations[plc].Address=PLCStation then begin
@@ -476,47 +484,47 @@ begin
     tr.SubElement:=0;
 
     with PStations[plc].PID96 do
-      if (RefCount>0) and (MilliSecondsBetween(CrossNow,TimeStamp)>MinScanTime) then begin
+      if (RefCount>0) and ((GetTickCount64 - ClkMonoTStamp)>MinScanTime) then begin
         tr.Address:=96;
         dosomething:=true;
         DoRead(tr,dummyValue,false);
       end;
 
     with PStations[plc].PID168 do
-      if (RefCount>0) and (MilliSecondsBetween(CrossNow,TimeStamp)>MinScanTime) then begin
+      if (RefCount>0) and ((GetTickCount64 - ClkMonoTStamp)>MinScanTime) then begin
         tr.Address:=168;
         dosomething:=true;
         DoRead(tr,dummyValue,false);
       end;
 
     with PStations[plc].PID200 do
-      if (RefCount>0) and (MilliSecondsBetween(CrossNow,TimeStamp)>MinScanTime) then begin
+      if (RefCount>0) and ((GetTickCount64 - ClkMonoTStamp)>MinScanTime) then begin
         tr.Address:=200;
         dosomething:=true;
         DoRead(tr,dummyValue,false);
       end;
     with PStations[plc].PID201 do
-      if (RefCount>0) and (MilliSecondsBetween(CrossNow,TimeStamp)>MinScanTime) then begin
+      if (RefCount>0) and ((GetTickCount64 - ClkMonoTStamp)>MinScanTime) then begin
         tr.Address:=201;
         dosomething:=true;
         DoRead(tr,dummyValue,false);
       end;
     with PStations[plc].PID202 do
-      if (RefCount>0) and (MilliSecondsBetween(CrossNow,TimeStamp)>MinScanTime) then begin
+      if (RefCount>0) and ((GetTickCount64 - ClkMonoTStamp)>MinScanTime) then begin
         tr.Address:=202;
         dosomething:=true;
         DoRead(tr,dummyValue,false);
       end;
 
     with PStations[plc].PID203 do
-      if (RefCount>0) and (MilliSecondsBetween(CrossNow,TimeStamp)>MinScanTime) then begin
+      if (RefCount>0) and ((GetTickCount64 - ClkMonoTStamp)>MinScanTime) then begin
         tr.Address:=203;
         dosomething:=true;
         DoRead(tr,dummyValue,false);
       end;
 
     with PStations[plc].PID204 do
-      if (RefCount>0) and (MilliSecondsBetween(CrossNow,TimeStamp)>MinScanTime) then begin
+      if (RefCount>0) and ((GetTickCount64 - ClkMonoTStamp)>MinScanTime) then begin
         tr.Address:=204;
         dosomething:=true;
         DoRead(tr,dummyValue,false);
@@ -525,7 +533,7 @@ begin
     //pid 205 é um comando, deixe-o fora do scan.
     /////////////////////////////////////////////
     with PStations[plc].PID247 do
-      if (RefCount>0) and (MilliSecondsBetween(CrossNow,TimeStamp)>MinScanTime) then begin
+      if (RefCount>0) and ((GetTickCount64 - ClkMonoTStamp)>MinScanTime) then begin
         tr.Address:=247;
         dosomething:=true;
         DoRead(tr,dummyValue,false);
@@ -547,19 +555,19 @@ var
 begin
   if not (tagrec.Station in [0..255]) then begin
     values.LastQueryResult := ioIllegalStationAddress;
-    values.ValuesTimestamp :=CrossNow;
+    values.ClkMonotonicTStamp :=GetTickCount64;
     exit;
   end;
 
   if not (tagrec.Address in [0,96,168,200..205,247]) then begin
     values.LastQueryResult := ioIllegalRegAddress;
-    values.ValuesTimestamp :=CrossNow;
+    values.ClkMonotonicTStamp :=GetTickCount64;
     exit;
   end;
 
   if (Tagrec.Address in [200..202]) and (not (Tagrec.SubElement in [0..16])) then begin
     values.LastQueryResult := ioIllegalRegAddress;
-    values.ValuesTimestamp :=CrossNow;
+    values.ClkMonotonicTStamp :=GetTickCount64;
     exit;
   end;
 
@@ -572,21 +580,21 @@ begin
 
   if not found then begin
     values.LastQueryResult:=ioDriverError;
-    values.ValuesTimestamp :=CrossNow;
+    values.ClkMonotonicTStamp :=GetTickCount64;
     exit;
   end;
 
   SetLength(values.Values,1);
   case TagRec.Address of
     96: begin
-      values.Values[0]      :=PStations[plc].PID96.Value;
-      values.ValuesTimestamp:=PStations[plc].PID96.TimeStamp;
-      values.LastQueryResult:=PStations[plc].PID96.LastReadResult;
+      values.Values[0]         :=PStations[plc].PID96.Value;
+      values.ClkMonotonicTStamp:=PStations[plc].PID96.ClkMonoTStamp;
+      values.LastQueryResult   :=PStations[plc].PID96.LastReadResult;
     end;
     168: begin
-      values.Values[0]      :=PStations[plc].PID168.Value;
-      values.ValuesTimestamp:=PStations[plc].PID168.TimeStamp;
-      values.LastQueryResult:=PStations[plc].PID168.LastReadResult;
+      values.Values[0]         :=PStations[plc].PID168.Value;
+      values.ClkMonotonicTStamp:=PStations[plc].PID168.ClkMonoTStamp;
+      values.LastQueryResult   :=PStations[plc].PID168.LastReadResult;
     end;
     200..202: begin
       if TagRec.Address=200 then
@@ -596,8 +604,8 @@ begin
       if TagRec.Address=202 then
         pid20x := PStations[plc].PID202;
 
-      Values.ValuesTimestamp:=pid20x.TimeStamp;
-      values.LastQueryResult:=pid20x.LastReadResult;
+      Values.ClkMonotonicTStamp:=pid20x.ClkMonoTStamp;
+      values.LastQueryResult   :=pid20x.LastReadResult;
 
       with pid20x do begin
         Case TagRec.SubElement of
@@ -636,8 +644,8 @@ begin
           16:
             values.Values[0] := OperatingMode;
           else begin
-            Values.ValuesTimestamp:=CrossNow;
-            values.LastQueryResult:=ioIllegalRegAddress;
+            Values.ClkMonotonicTStamp:=GetTickCount64;
+            values.LastQueryResult   :=ioIllegalRegAddress;
           end;
         end;
       end;
@@ -645,19 +653,19 @@ begin
     203: begin
     end;
     204: begin
-      values.Values[0]      :=PStations[plc].PID204.Value;
-      values.ValuesTimestamp:=PStations[plc].PID204.TimeStamp;
-      values.LastQueryResult:=PStations[plc].PID204.LastReadResult;
+      values.Values[0]         :=PStations[plc].PID204.Value;
+      values.ClkMonotonicTStamp:=PStations[plc].PID204.ClkMonoTStamp;
+      values.LastQueryResult   :=PStations[plc].PID204.LastReadResult;
     end;
     205: begin
-      values.Values[0]      :=PStations[plc].PID205.Value;
-      values.ValuesTimestamp:=PStations[plc].PID205.TimeStamp;
-      values.LastQueryResult:=PStations[plc].PID205.LastReadResult;
+      values.Values[0]         :=PStations[plc].PID205.Value;
+      values.ClkMonotonicTStamp:=PStations[plc].PID205.ClkMonoTStamp;
+      values.LastQueryResult   :=PStations[plc].PID205.LastReadResult;
     end;
     247: begin
-      values.Values[0]      :=PStations[plc].PID247.Value;
-      values.ValuesTimestamp:=PStations[plc].PID247.TimeStamp;
-      values.LastQueryResult:=PStations[plc].PID247.LastReadResult;
+      values.Values[0]         :=PStations[plc].PID247.Value;
+      values.ClkMonotonicTStamp:=PStations[plc].PID247.ClkMonoTStamp;
+      values.LastQueryResult   :=PStations[plc].PID247.LastReadResult;
     end;
   end;
 end;
@@ -668,14 +676,35 @@ begin
   Result := ioIllegalFunction;
 end;
 
+function TIBoxDriver.SizeOfTag(aTag:TTag; isWrite:Boolean; var ProtocolTagType:TProtocolTagType):BYTE;
+begin
+  //os valores ja' saem calculados daqui - percentual, horas, decimos de
+  //grau: nao ha' representacao crua a converter, e o tag os usa como estao.
+  //Sem esta implementacao o metodo abstrato da base era chamado ao ligar
+  //qualquer tag ao driver, e o driver nao aceitava tag nenhum.
+  //the values leave here already computed - percent, hours, tenths of a
+  //degree: there is no raw representation to convert, and the tag uses them
+  //as they are. Without this implementation the base's abstract method was
+  //called on attaching any tag to the driver, and the driver took no tag at
+  //all.
+  ProtocolTagType:=ptUnknown;
+  Result:=32;
+end;
+
 function TIBoxDriver.DoRead (const tagrec:TTagRec; out   Values:TArrayOfDouble; Sync:Boolean):TProtocolIOResult;
 var
   pkg, pkgtotal:BYTES;
   cmdpkg:TIOPacket;
   plc, offset, bytesRemaim, b2, b3, b4, b5, b6, b7, b8:LongInt;
-  found:Boolean;
+  found, locked:Boolean;
   pid20x:TPID20xRegister;
 begin
+  locked:=false;
+  //os campos que a zona nao mandar tem que ler como zero, nao como o que
+  //estava na pilha
+  //the fields the zone does not send have to read as zero, not as whatever
+  //was on the stack
+  pid20x:=Default(TPID20xRegister);
   if not (tagrec.Station in [0..255]) then begin
     Result := ioIllegalStationAddress;
     exit;
@@ -741,7 +770,7 @@ begin
         if found then begin
           PStations[plc].PID96.Value := Values[0];
           PStations[plc].PID96.LastReadResult:=Result;
-          PStations[plc].PID96.TimeStamp := CrossNow;
+          PStations[plc].PID96.ClkMonoTStamp := GetTickCount64;
         end;
       end;
       //Voltagem da bateria.
@@ -773,7 +802,7 @@ begin
         if found then begin
           PStations[plc].PID168.Value := Values[0];
           PStations[plc].PID168.LastReadResult:=Result;
-          PStations[plc].PID168.TimeStamp := CrossNow;
+          PStations[plc].PID168.ClkMonoTStamp := GetTickCount64;
         end;
       end;
       200..202: begin
@@ -794,7 +823,14 @@ begin
           end;
         end;
 
+        //trancada para ler o quadro em duas partes sem outro driver no meio;
+        //destrancada no finally, que antes nao existia - a porta ficava
+        //presa a este driver para sempre depois da primeira leitura de zona
+        //locked to read the frame in two parts with no other driver in
+        //between; unlocked in the finally, which did not exist - the port
+        //stayed locked to this driver for good after the first zone read
         PCommPort.Lock(PDriverID);
+        locked:=true;
         if PCommPort.IOCommandSync(iocWriteRead,4,pkg,5,PDriverID,5,@cmdpkg)=0 then begin
           Result:=ioDriverError;
           exit;
@@ -857,6 +893,15 @@ begin
         pid20x.Supply2Active        := ifthen(b3<>0,1,0);
         pid20x.OperatingModeActive  := ifthen(b2<>0,1,0);
 
+        //sem campo nenhum o quadro acabou nos cinco bytes ja' lidos, e o
+        //checksum deles ficava sem conferencia
+        //with no field at all the frame ended in the five bytes already read,
+        //and their checksum went unchecked
+        if (bytesRemaim=0) and (not CheckSumOk(cmdpkg.BufferToRead)) then begin
+          Result := ioCommError;
+          exit;
+        end;
+
         //se sobrou bytes oara ler...
         if bytesRemaim>0 then begin
           //copia os primeiros bytes do pacote
@@ -902,14 +947,18 @@ begin
             inc(offset,2);
           end;
           if pid20x.OperatingModeActive=1 then begin
-            pid20x.OperatingModeActive:=pkgtotal[4+offset];
+            //o valor do modo ia para a marca de presenca, e o modo ficava
+            //sempre em zero
+            //the mode's value went to the presence mark, and the mode stayed
+            //at zero
+            pid20x.OperatingMode:=pkgtotal[4+offset];
             inc(offset,2);
           end;
         end;
 
         Result := ioOk;
         pid20x.LastReadResult:=Result;
-        pid20x.TimeStamp:=CrossNow;
+        pid20x.ClkMonoTStamp:=GetTickCount64;
 
         if found then
           case tagrec.Address of
@@ -995,11 +1044,11 @@ begin
           if tagrec.Address=204 then begin
             PStations[plc].PID204.Value:= Values[0];
             PStations[plc].PID204.LastReadResult:=Result;
-            PStations[plc].PID204.TimeStamp:=CrossNow;
+            PStations[plc].PID204.ClkMonoTStamp:=GetTickCount64;
           end else begin
             PStations[plc].PID205.Value:= Values[0];
             PStations[plc].PID205.LastReadResult:=Result;
-            PStations[plc].PID205.TimeStamp:=CrossNow;
+            PStations[plc].PID205.ClkMonoTStamp:=GetTickCount64;
           end;
         end;
       end;
@@ -1032,11 +1081,13 @@ begin
         if found then begin
           PStations[plc].PID247.Value := Values[0];
           PStations[plc].PID247.LastReadResult:=Result;
-          PStations[plc].PID247.TimeStamp:=CrossNow;
+          PStations[plc].PID247.ClkMonoTStamp:=GetTickCount64;
         end;
       end;
     end;
   finally
+    if locked and Assigned(PCommPort) then
+      PCommPort.Unlock(PDriverID);
     SetLength(pkgtotal,0);
     SetLength(pkg,0);
     SetLength(cmdpkg.BufferToRead,0);

@@ -69,6 +69,14 @@ type
   @value(stSIEMENS String no formato SIEMENS, onde os dois primeiros bytes da
   cadeia informam o tamanho máximo e quantos bytes desse tamanho já foram usados.)
   @value(stC A string só termina quando o código ASCII 0 é encontrado.)
+  @value(stROCKWELL String no formato Rockwell Logix (estrutura STRING, com o
+  membro LEN, um DINT com o tamanho usado, seguido do membro DATA, um SINT[n]
+  com os caracteres). @bold(Ainda não implementado): esse valor está reservado,
+  mas a codificação/decodificação ainda não foi escrita, e um TPLCString
+  configurado com ele devolve uma string vazia. Para ler uma STRING de um CLP
+  Rockwell use stC apontando o LongAddress para o membro DATA da estrutura
+  (@code(MinhaString.DATA)), que é o que o assistente de importação de tags
+  Rockwell faz.)
   }
   {$ELSE}
   {:
@@ -78,6 +86,13 @@ type
   @value(stSIEMENS String on SIEMENS format. The first byte tells the maximum
   size of string and the second byte tells the actual length of the string.)
   @value(stC The string finishes when a ASCII char 0 (string terminator) is found.)
+  @value(stROCKWELL String on Rockwell Logix format (a STRING structure, with a
+  LEN member, a DINT holding the used length, followed by the DATA member, a
+  SINT[n] holding the characters). @bold(Not implemented yet): this value is
+  reserved, but the encoding/decoding was not written yet, and a TPLCString set
+  to it returns an empty string. To read a STRING from a Rockwell PLC use stC
+  pointing the LongAddress to the DATA member of the structure
+  (@code(MyString.DATA)), which is what the Rockwell tag import wizard does.)
   }
   {$ENDIF}
   TPLCStringTypes = (stSIEMENS, stC, stROCKWELL);
@@ -115,14 +130,22 @@ type
     procedure SetValue(Value:UTF8String);
     function  CalcBlockSize(IsWrite:Boolean):Cardinal;
     function  ArrayOfValuesToString(values:TArrayOfDouble):UTF8String;
-    function  StringToArrayOfValues(value: UTF8String): TArrayOfDouble;
-    
+
     function  GetValueAsText(Prefix, Sufix, Format:UTF8String; FormatDateTimeOptions:TFormatDateTimeOptions=[]):UTF8String;
     function  GetVariantValue:Variant;
     procedure SetVariantValue(V:Variant);
     function  IsValidValue(Value:Variant):Boolean;
-    function  GetValueTimestamp:TDatetime;
+    function  GetClockMonotonicTimestamp:QWord;
+  public
+    {$IFDEF PORTUGUES}
+    //: O texto como os valores do bloco (o que ScanWrite/Write recebem), na codificacao do tag.
+    {$ELSE}
+    //: The text as the values of the block (what ScanWrite/Write take), in the tag's encoding.
+    {$ENDIF}
+    function  StringToArrayOfValues(value: UTF8String): TArrayOfDouble;
   protected
+    //: The text between quotes.
+    function GetLogValueText:AnsiString; override;
     //: @seealso(TTag.AsyncNotifyChange)
     procedure AsyncNotifyChange(data:Pointer); override;
     //: @seealso(TTag.GetValueChangeData)
@@ -152,7 +175,7 @@ type
     //: @seealso(TPLCTag.SetProtocolDriver)
     procedure SetProtocolDriver(p:TProtocolDriver); override;
     //: @seealso(TPLCTag.TagCommandCallBack)
-    procedure TagCommandCallBack(const ReqID:LongWord; Values:TArrayOfDouble; ValuesTimeStamp:TDateTime; TagCommand:TTagCommand; LastResult:TProtocolIOResult; Offset:LongInt); override;
+    procedure TagCommandCallBack(const ReqID:LongWord; Values:TArrayOfDouble; ValuesTimeStamp:QWord; TagCommand:TTagCommand; LastResult:TProtocolIOResult; Offset:LongInt); override;
   public
     //: @exclude
     constructor Create(AOwner:TComponent); override;
@@ -257,6 +280,11 @@ type
 implementation
 
 uses variants, hsstrings{$IFDEF FPC}, LazUTF8{$ENDIF};
+
+function TPLCString.GetLogValueText:AnsiString;
+begin
+  Result := '"'+PValue+'"';
+end;
 
 constructor TPLCString.Create(AOwner:TComponent);
 begin
@@ -740,13 +768,15 @@ begin
 end;
 
 procedure TPLCString.TagCommandCallBack(const ReqID: LongWord;
-  Values: TArrayOfDouble; ValuesTimeStamp: TDateTime; TagCommand: TTagCommand;
+  Values: TArrayOfDouble; ValuesTimeStamp: QWord; TagCommand: TTagCommand;
   LastResult: TProtocolIOResult; Offset: LongInt);
 var
   c:LongInt;
   notify:Boolean;
 begin
   if (csDestroying in ComponentState) then exit;
+  //does not call the inherited one: posts the result here
+  LogCommandResult(ReqID, TagCommand, LastResult);
   try
     notify := false;
     case TagCommand of
@@ -757,7 +787,7 @@ begin
             notify := notify or (PValues[c+Offset]<>values[c]);
             PValues[c+Offset]:=values[c];
           end;
-          PValueTimeStamp := ValuesTimeStamp;
+          PClockMonotonicTimeStamp := ValuesTimeStamp;
           if (TagCommand<>tcInternalUpdate) AND (LastResult=ioOk) then
            IncCommReadOK(1);
         end else begin
@@ -822,7 +852,11 @@ end;
 
 procedure TPLCString.SetStringSize(asize:Cardinal);
 begin
-   if (PByteSize=8) and (size>255) or ((PByteSize=7) and (asize>127)) or ((PStringType=stROCKWELL) and (asize>84)) then
+   //asize e' o valor pedido; "size" seria o tamanho atual do bloco, herdado de
+   //TTagBlock - conferir o limite contra ele deixava passar qualquer tamanho.
+   //asize is the requested value; "size" would be the block's current size,
+   //inherited from TTagBlock - checking the bound against it let any size in.
+   if ((PByteSize=8) and (asize>255)) or ((PByteSize=7) and (asize>127)) or ((PStringType=stROCKWELL) and (asize>84)) then
      raise Exception.Create(SstringSizeOutOfBounds);
    PStringSize := asize;
    SetBlockSize(CalcBlockSize(false));
@@ -886,6 +920,10 @@ begin
 
   //calcula o tamanho da string conforme o tipo
   //calculate the string size depending of the format.
+  { TODO : stROCKWELL nao esta implementado: cai no else e o bloco fica com 1
+           byte, fazendo o TPLCString devolver sempre uma string vazia. Ate que
+           a estrutura STRING (LEN:DINT + DATA:SINT[n]) seja codificada aqui e
+           em StringToRaw/RawToString, use stC apontando para o membro DATA. }
   case PStringType of
     stSIEMENS:
       strlen := (PStringSize + 2)*PByteSize;
@@ -914,9 +952,9 @@ begin
             VarIsType(Value,vardate) or VarIsType(Value,varboolean);
 end;
 
-function  TPLCString.GetValueTimestamp:TDatetime;
+function TPLCString.GetClockMonotonicTimestamp: QWord;
 begin
-   Result := PValueTimeStamp;
+   Result := PClockMonotonicTimeStamp;
 end;
 
 procedure TPLCString.AsyncNotifyChange(data:Pointer);

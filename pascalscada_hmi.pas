@@ -21,7 +21,10 @@ uses
   hmi_draw_flow_valve, hmi_draw_flow_pump, hmi_tachart_tag_source_list, 
   tagstatuslist, ChipCardReader, HMIFlowImage, hmifaceplatecontainer, 
   hmifaceplatedsgn, HMIBandeja, CentralUserManagement, HMIEventLogger, 
-  HMIAlarmLogger, LazarusPackageIntf;
+  HMIAlarmLogger, hmi_animation_timers, hmi_draw_basic_vector_control, 
+  TagLinkedSeriesSource, HMIS7PlusAlarmLogger, hmilogmemo, HMIRecipe, 
+  HMIRecipeButton, HMIRecipeCommands, HMIRecipeActions, hmitagarchive, 
+  hmitrendconfigdlg, hmitrendviewer, LazarusPackageIntf;
 
 implementation
 

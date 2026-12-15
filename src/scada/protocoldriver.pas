@@ -24,7 +24,8 @@ interface
 
 uses
   SysUtils, Classes, CommPort, CommTypes, ProtocolTypes, protscanupdate,
-  protscan, CrossEvent, Tag, syncobjs, fgl {$IFNDEF FPC}, Windows{$ENDIF};
+  protscan, CrossEvent, Tag, syncobjs, fgl, redundancytypes
+  {$IFNDEF FPC}, Windows{$ENDIF};
 
 type
   TTagList = specialize TFPGList<TTag>;
@@ -120,12 +121,10 @@ type
     //metodo chamado pela thred de scan de escrita para escrever valores no dispositivo.
     //procedure called by the scan write thread to write data on your device.
     function  SafeScanWrite(const TagRec:TTagRec; const values:TArrayOfDouble):TProtocolIOResult;
+    procedure SafeScanMultiWrite(const Requests:TScanReqRecArray);
     //metodo chamado para atualizar o valor de um tag (simples ou bloco)
     //procedure called to update the value of an tag (single or block)
     procedure SafeGetValue(const TagRec:TTagRec; var values:TScanReadRec);
-    //metodo chamado para atualizar o valores de varios tags (simples ou bloco)
-    //procedure called to update values of multiples tag (single or block)
-    function  GetMultipleValues(var MultiValues:TArrayOfScanUpdateRec):LongInt;
 
     function SafeSingleScanRead(var TagRec: TTagRec; var values: TArrayOfDouble): TProtocolIOResult;
 
@@ -136,7 +135,51 @@ type
 
     procedure SetIsReadOnly(AValue: Boolean);
     procedure UpdateUserTime(usertime:Double);
+  private
+    FRedundancy:TDriverRedundancy;
+    FRedundancyRole:LongInt;  //a TRedundancyRole, read without locks
+    FRedundancyAgent:TRedundancyDriverHooks;
+    FOnRedundancyRoleChange:TNotifyEvent;
+    FPortUseCS:TCriticalSection; //PCommPort for the redundancy (the port is told off the main thread)
+    FMasterDeviceConnected:LongInt; //follower: whether its master reaches the device (from the master)
+    procedure SetRedundancy(AValue:TDriverRedundancy);
+    //: Tells the driver (DeviceAccessChanged) and its port when the access to the device changes; no driver lock held.
+    procedure RedundancyAccessChanged(OldRole, NewRole:TRedundancyRole);
+    procedure RedundancyTransportGone(Sender:TObject);
+    function  AccessOf(Role:TRedundancyRole):Boolean;
+    procedure RedundancySettingsChanged(Sender:TObject);
+    function  GetRedundancyRole:TRedundancyRole;
+    //: True while the driver must not talk to the device (follower, or looking for the master).
+    function  RedundancyFollows:Boolean;
+    procedure DoRedundancyRoleChange;
+    procedure StartRedundancyAgent;
   protected
+    {$IFDEF PORTUGUES}
+    {:
+    Chamado pelo agente de redundancia quando o papel do driver muda. Toma os
+    locks do driver: depois dele nenhuma varredura do papel antigo esta' em
+    andamento.
+    }
+    {$ELSE}
+    {:
+    Called by the redundancy agent when the role of the driver changes. Takes
+    the driver's locks: after it no scan of the old role is in progress.
+    }
+    {$ENDIF}
+    procedure SetRedundancyRole(NewRole:TRedundancyRole);
+    //: Master side of the redundancy: values of several tags at once (one lock).
+    procedure RedundancyGetValues(const Recs:array of TTagRec; var Values:array of TScanReadRec);
+    //: Master side of the redundancy: a write asked by a follower.
+    function  RedundancyWrite(const TagRec:TTagRec; const Values:TArrayOfDouble; Sync:Boolean):TProtocolIOResult;
+    //: Master side of the redundancy: a batch of writes asked by a follower.
+    procedure RedundancyMultiWrite(var Writes:TMultiWriteArray; Sync:Boolean);
+    //: Master side of the redundancy: a read asked by a follower.
+    function  RedundancyRead(const TagRec:TTagRec; out Values:TArrayOfDouble; Sync:Boolean):TProtocolIOResult;
+    procedure Loaded; override;
+  protected
+    //metodo chamado para atualizar o valores de varios tags (simples ou bloco)
+    //procedure called to update values of multiples tag (single or block)
+    function  GetMultipleValues(var MultiValues:TArrayOfScanUpdateRec):LongInt;
 
     {$IFDEF PORTUGUES}
     {:
@@ -176,6 +219,21 @@ type
     }
     {$ENDIF}
     PReadSomethingAlways:Boolean;
+
+    {$IFDEF PORTUGUES}
+    {:
+    O driver pode ter lido um tag antes da hora dele (ver ReadSomethingAlways): a thread de
+    atualização entrega o valor se ele for mais novo que o do tag, sem esperar o tempo do tag.
+    }
+    {$ELSE}
+    {:
+    The driver may have read a tag ahead of its time (see ReadSomethingAlways): the update thread
+    hands the value over when it is newer than the tag's, without waiting for the tag's own time.
+    }
+    {$ENDIF}
+    PDeliverReadAhead:Boolean;
+    //The last pass of GetMultipleValues found the port closed (see PortRecovered there).
+    PPortWasInError:Boolean;
 
     {$IFDEF PORTUGUES}
     //: Faltando comentário
@@ -308,6 +366,52 @@ type
     function  NotifyThisEvents:TNotifyThisEvents; virtual;
 
     function NeedsExternalPort:Boolean; virtual;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Redundancia: chamado quando o driver ganha (Allowed verdadeiro, virou mestre
+    ou saiu da redundancia) ou perde (seguidor, ou procurando o mestre) o direito
+    de falar com o equipamento. A porta de comunicacao ja' e' tratada pela classe
+    base (fica em espera, ver TCommPortDriver.RedundancyStandby); um driver que
+    tem a propria conexao (OPC UA, MQTT, Codesys) a derruba aqui, para o
+    equipamento ver uma conexao so'. Roda na thread do agente de redundancia,
+    sem as travas do driver; nenhuma varredura do papel antigo esta' em andamento.
+    }
+    {$ELSE}
+    {:
+    Redundancy: called when the driver gains (Allowed true: it became the master
+    or left the redundancy) or loses (follower, or looking for the master) the
+    right to talk to the device. The communication port is handled by the base
+    class already (it stands by, see TCommPortDriver.RedundancyStandby); a
+    driver with a connection of its own (OPC UA, MQTT, Codesys) drops it here,
+    so that the device sees a single connection. Runs on the thread of the
+    redundancy agent, without the driver's locks; no scan of the old role is in
+    progress.
+    }
+    {$ENDIF}
+    procedure DeviceAccessChanged(Allowed:Boolean); virtual;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Se este processo esta' conectado ao equipamento: por padrao, se a porta de
+    comunicacao esta' de fato aberta (TCommPortDriver.LocalReallyActive). Um
+    driver com conexao propria (OPC UA, MQTT, Codesys) informa a dela. E' o que
+    o mestre manda aos seguidores (ver DeviceConnected); pode ser chamado de
+    qualquer thread, sem as travas do driver.
+    }
+    {$ELSE}
+    {:
+    Whether this process is connected to the device: by default, whether the
+    communication port is really open (TCommPortDriver.LocalReallyActive). A
+    driver with a connection of its own (OPC UA, MQTT, Codesys) tells its own.
+    It is what the master sends to the followers (see DeviceConnected); may be
+    called from any thread, without the driver's locks.
+    }
+    {$ENDIF}
+    function LocalDeviceConnected:Boolean; virtual;
+
+    //: Redundancy: the agent of a follower stores here what its master tells.
+    procedure SetMasterDeviceConnected(AValue:Boolean);
 
     {$IFDEF PORTUGUES}
     {:
@@ -494,6 +598,35 @@ type
 
     {$IFDEF PORTUGUES}
     {:
+    Função chamada para escrever os valores de VARIOS tags no equipamento de uma vez. A
+    implementação padrão chama DoWrite uma vez por item, na ordem; um driver que consegue
+    reunir as escritas numa só requisição (S7CommPlus, por exemplo) a sobrescreve.
+
+    Cada item tem o seu próprio Result: uma escrita que falha não impede nem altera as
+    outras. O driver tem que preencher o Result de TODOS os itens.
+
+    @param(Writes TMultiWriteArray. As escritas a fazer; o Result de cada uma é preenchido.)
+    @param(Sync Boolean. Verdadeiro quando chamada por MultiWrite (síncrona), falso quando
+           vem da thread de scan (ScanMultiWrite).)
+    }
+    {$ELSE}
+    {:
+    Function called to write the values of SEVERAL tags on the device at once. The default
+    implementation calls DoWrite once per item, in order; a driver that can gather the
+    writes into a single request (S7CommPlus, for instance) overrides it.
+
+    Each item has its own Result: a write that fails neither prevents nor changes the
+    others. The driver must fill the Result of EVERY item.
+
+    @param(Writes TMultiWriteArray. The writes to do; each one's Result is filled in.)
+    @param(Sync Boolean. True when called by MultiWrite (synchronous), false when it comes
+           from the scan thread (ScanMultiWrite).)
+    }
+    {$ENDIF}
+    procedure DoMultiWrite(var Writes:TMultiWriteArray; Sync:Boolean); virtual;
+
+    {$IFDEF PORTUGUES}
+    {:
     Função chamada para ler valores do equipamento.
 
     @param(tagrec TTagRec. Estrutura com informações do tag.)
@@ -636,6 +769,27 @@ type
 
     {$IFDEF PORTUGUES}
     {:
+    Solicita a escrita por scan (assincrona) de VARIOS tags, atendida de uma vez pelo driver
+    (DoMultiWrite). Cada item segue como uma escrita por scan comum: tem o seu numero de
+    pedido (Tag.ID, em ordem a partir do retornado) e o seu callback recebe o seu proprio
+    resultado.
+    @param(Writes TMultiWriteArray. Os tags e valores a escrever; o campo Result e' ignorado.)
+    @returns(Cardinal. Numero do pedido do primeiro item, ou 0 se nada foi pedido.)
+    }
+    {$ELSE}
+    {:
+    Write values of SEVERAL tags @bold(asynchronous) using the scan of the protocol driver,
+    served at once by the driver (DoMultiWrite). Each item goes on as an ordinary scan
+    write: it has its own request number (Tag.ID, in order from the one returned) and its
+    callback gets its own result.
+    @param(Writes TMultiWriteArray. The tags and values to write; the Result field is ignored.)
+    @returns(Cardinal. The request number of the first item, or 0 if nothing was requested.)
+    }
+    {$ENDIF}
+    function  ScanMultiWrite(const Writes:TMultiWriteArray):Cardinal;
+
+    {$IFDEF PORTUGUES}
+    {:
     Solicita a leitura (sincrona) de um tag.
     @param(tagrec TTagRec. Estrutura com as informações do tag que se deseja ler.)
     }
@@ -661,6 +815,23 @@ type
     }
     {$ENDIF}
     procedure Write(const tagrec:TTagRec; const Values:TArrayOfDouble);
+
+    {$IFDEF PORTUGUES}
+    {:
+    Escreve os valores de varios tags (sincrono), reunidos pelo driver quando ele sabe fazer
+    isso (DoMultiWrite). O Result de cada item diz como foi aquela escrita, e o callback de
+    cada tag (se houver) recebe o seu proprio resultado.
+    @param(Writes TMultiWriteArray. Os tags e valores a escrever; o Result e' preenchido.)
+    }
+    {$ELSE}
+    {:
+    Write the values of several tags (synchronous), gathered by the driver when it knows
+    how (DoMultiWrite). Each item's Result says how that write went, and each tag's callback
+    (if any) gets its own result.
+    @param(Writes TMultiWriteArray. The tags and values to write; Result is filled in.)
+    }
+    {$ENDIF}
+    procedure MultiWrite(var Writes:TMultiWriteArray);
 
     {$IFDEF PORTUGUES}
     //: Retorna o endereço literal de um tag.
@@ -711,6 +882,52 @@ type
     //: Tell to the protocol editor if the current protocol has a tab builder tool defined.
     {$ENDIF}
     function HasTabBuilderEditor:Boolean; virtual;
+
+    {$IFDEF PORTUGUES}
+    //: Diz se este driver sabe listar os tags do equipamento (ListTags).
+    {$ELSE}
+    //: Tells whether this driver knows how to list the device's tags (ListTags).
+    {$ENDIF}
+    function SupportsListTags:Boolean; virtual;
+
+    {$IFDEF PORTUGUES}
+    {:
+      Lista os tags do equipamento, num formato que é o mesmo para qualquer driver que
+      saiba fazer isso (ver SupportsListTags): o que o Tag Builder lê, mas para uso em
+      tempo de execução - por exemplo, uma aplicação que monta a lista de tags sozinha.
+
+      A porta de comunicação precisa estar ativa; a leitura é síncrona e pode levar
+      segundos num equipamento grande. A lista traz as estruturas (tkStructure) e
+      os membros delas como entradas próprias; elementos de array e tipos internos do
+      equipamento ficam de fora.
+
+      @param(Tags Recebe a lista. Vazia se nada foi lido.)
+      @param(ForceReload Se @true, descarta uma lista que o driver tenha guardado e lê
+             de novo (nos drivers que guardam).)
+      @returns(ioOk: a lista está completa. ioPartialOk: veio só o que deu tempo de ler.
+               ioIllegalFunction: o driver não sabe listar. Outro valor: não foi possível
+               ler - porta inativa, sem conexão.)
+    }
+    {$ELSE}
+    {:
+      Lists the device's tags, in a format that is the same for every driver that knows
+      how to do it (see SupportsListTags): what the Tag Builder reads, but for use at
+      run time - for instance an application that builds its own tag list.
+
+      The communication port must be active; the read is synchronous and may take
+      seconds on a big device. The list has the structures (tkStructure) and their
+      members as entries of their own; array elements and the device's internal types
+      are left out.
+
+      @param(Tags Receives the list. Empty if nothing was read.)
+      @param(ForceReload When @true, drops a list the driver has kept and reads again
+             (on the drivers that keep one).)
+      @returns(ioOk: the list is complete. ioPartialOk: only what could be read in time.
+               ioIllegalFunction: the driver does not know how to list. Any other value:
+               it could not be read - port not active, no connection.)
+    }
+    {$ENDIF}
+    function ListTags(out Tags:TPLCTagInfoArray; ForceReload:Boolean = false):TProtocolIOResult; virtual;
   published
     {$IFDEF PORTUGUES}
     {:
@@ -739,6 +956,64 @@ type
     //: Average time in milliseconds used to update values of tags and their dependents.
     {$ENDIF}
     property AvgTagUpdateTime:Double read FUserUpdateTime;
+
+    {$IFDEF PORTUGUES}
+    //: Papel atual do driver no seu grupo redundante.
+    {$ELSE}
+    //: Current role of the driver in its redundant group.
+    {$ENDIF}
+    property RedundancyRole:TRedundancyRole read GetRedundancyRole;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Se o driver pode falar com o equipamento agora: fora da redundancia, como
+    mestre e sempre em tempo de projeto; nao como seguidor ou procurando o mestre.
+    }
+    {$ELSE}
+    {:
+    Whether the driver may talk to the device now: outside the redundancy, as the
+    master and always at design time; not as a follower or looking for the master.
+    }
+    {$ENDIF}
+    function DeviceAccessAllowed:Boolean;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Se o equipamento esta' conectado. Num seguidor (ou procurando o mestre) e' o
+    que o mestre informou pelo grupo redundante - falso sem mestre -; nos outros
+    casos, a conexao deste processo (LocalDeviceConnected). Uma porta em espera
+    responde isto em TCommPortDriver.ReallyActive.
+    }
+    {$ELSE}
+    {:
+    Whether the device is connected. On a follower (or while looking for the
+    master) it is what the master told through the redundant group - false with
+    no master -; otherwise, the connection of this process
+    (LocalDeviceConnected). A port that stands by answers this in
+    TCommPortDriver.ReallyActive.
+    }
+    {$ENDIF}
+    function DeviceConnected:Boolean;
+
+    {$IFDEF PORTUGUES}
+    {:
+    Redundancia: varios processos (ou maquinas) com o mesmo driver, e so' um,
+    o mestre, fala com o equipamento; os outros recebem os valores dele.
+    }
+    {$ELSE}
+    {:
+    Redundancy: several processes (or machines) with the same driver, and only
+    one, the master, talks to the device; the others get the values from it.
+    }
+    {$ENDIF}
+    property Redundancy:TDriverRedundancy read FRedundancy write SetRedundancy;
+
+    {$IFDEF PORTUGUES}
+    //: Chamado (na thread principal) quando o papel do driver muda.
+    {$ELSE}
+    //: Called (on the main thread) when the role of the driver changes.
+    {$ENDIF}
+    property OnRedundancyRoleChange:TNotifyEvent read FOnRedundancyRoleChange write FOnRedundancyRoleChange;
   end;
 
 var
@@ -762,7 +1037,43 @@ var
 
 implementation
 
-uses dateutils, PLCTag, hsstrings, math, crossdatetime, pascalScadaMTPCPU;
+uses dateutils, PLCTag, hsstrings, math, pascalScadaMTPCPU, pscadalog,
+  redundancyagent;
+
+{$IFDEF PORTUGUES}
+//: Publica um pedido de escrita (lcTag, llDebug) com o tag como fonte e os valores.
+{$ELSE}
+//: Posts a write request (lcTag, llDebug) with the tag as the source and the values.
+{$ENDIF}
+procedure LogWriteRequest(Driver:TObject; const tagrec:TTagRec; const Values:TArrayOfDouble;
+                          const Kind:String);
+const
+  MaxShown = 8;
+var
+  src:TObject;
+  s:String;
+  i:Integer;
+begin
+  if not PSLogWants(lcTag, llDebug) then exit;
+  //the callback is a method of the tag that asked
+  if Assigned(tagrec.CallBack) then
+    src := TObject(TMethod(tagrec.CallBack).Data)
+  else
+    src := Driver;
+  s := '';
+  for i:=0 to Min(High(Values), MaxShown-1) do begin
+    if i>0 then s := s+', ';
+    s := s+FloatToStr(Values[i]);
+  end;
+  if Length(Values)>MaxShown then
+    s := s+Format(', ... (%d values)', [Length(Values)]);
+  PSLog(src, lcTag, llDebug, Format('%s write requested: [%s]', [Kind, s]));
+end;
+
+const
+  //The longest, in ms, the update thread waits for the driver to read a tag whose time has come
+  //(see TProtocolDriver.GetMultipleValues).
+  MaxWaitForDueTag = 20;
 
 ////////////////////////////////////////////////////////////////////////////////
 //             inicio da implementação de TProtocolDriver
@@ -792,11 +1103,18 @@ begin
   FPause := TCrossEvent.Create(true, true);
 
   PCallersCS := TCriticalSection.Create;
+  FPortUseCS := TCriticalSection.Create;
+
+  FRedundancyRole := Ord(rrStandalone);
+  FRedundancy := TDriverRedundancy.Create(Self);
+  FRedundancy.OnChange := @RedundancySettingsChanged;
+  FRedundancy.OnTransportGone := @RedundancyTransportGone;
 
   PScanUpdateThread := TScanUpdate.Create(true, Self, @UpdateUserTime);
   {$IFNDEF WINCE}
   PScanUpdateThread.Priority:=tpHighest;
   {$ENDIF}
+  PScanUpdateThread.LogOwner       := Self;
   PScanUpdateThread.OnGetValue     := @SafeGetValue;
   PScanUpdateThread.OnScanTags     := @GetMultipleValues;
 
@@ -804,8 +1122,10 @@ begin
   {$IFNDEF WINCE}
   PScanReadThread.Priority:=tpTimeCritical;
   {$ENDIF}
+  PScanReadThread.LogOwner           := Self;
   PScanReadThread.OnDoScanRead       := @SafeScanRead;
   PScanReadThread.OnDoScanWrite      := @SafeScanWrite;
+  PScanReadThread.OnDoScanMultiWrite := @SafeScanMultiWrite;
   PScanReadThread.OnDoSingleScanRead := @SafeSingleScanRead;
 end;
 
@@ -825,6 +1145,12 @@ destructor TProtocolDriver.Destroy;
 var
   c:LongInt;
 begin
+  //the agent goes while the scan threads still run: leaving the master role removes the
+  //shadow tags through the driver, and a follower's requests must fail, not hang
+  if FRedundancyAgent<>nil then
+    TRedundancyAgent(FRedundancyAgent).Shutdown;
+  TThread.RemoveQueuedEvents(@DoRedundancyRoleChange);
+
   PScanReadThread.Terminate;
   PScanReadThread.WaitFor;
   PScanReadThread.Destroy;
@@ -837,8 +1163,13 @@ begin
   PScanUpdateThread.WaitFor;
   PScanUpdateThread.Destroy;
 
+  //so' um TPLCTag tem RemoveDriver: o driver aceita qualquer TTag escaneavel, e o
+  //cast cego escrevia alem do fim dos que nao sao (corrompia o heap).
+  //only a TPLCTag has RemoveDriver: the driver takes any scannable TTag, and the
+  //blind cast wrote past the end of those that are not (it corrupted the heap).
   for c:=PTags.Count-1 downto 0 do
-    TPLCTag(PTags.Items[c]).RemoveDriver;
+    if TObject(PTags.Items[c]) is TPLCTag then
+      TPLCTag(PTags.Items[c]).RemoveDriver;
 
   SetCommPort(nil);
 
@@ -849,39 +1180,62 @@ begin
   
   FreeAndNil(PTags);
   PCallersCS.Destroy;
+  FreeAndNil(FPortUseCS);
+  FreeAndNil(FRedundancyAgent);
+  FreeAndNil(FRedundancy);
   inherited Destroy;
 end;
 
 
 procedure TProtocolDriver.SetCommPort(CommPort:TCommPortDriver);
+var
+  oldPort:TCommPortDriver;
+  changed:Boolean;
 begin
+  //first, before the driver's locks: the redundancy agent holds it while it tells the port
+  //(and never takes the driver's locks then), so the port cannot go away under it
+  FPortUseCS.Enter;
   try
-    //tenta entrar no Mutex
-    //try enter on mutex
-    while not FPause.ResetEvent do
-      CrossThreadSwitch;
+    oldPort:=nil;
+    changed:=false;
+    try
+      //tenta entrar no Mutex
+      //try enter on mutex
+      while not FPause.ResetEvent do
+        CrossThreadSwitch;
 
-    FWriteCS.Enter;
-    FReadCS.Enter;
+      FWriteCS.Enter;
+      FReadCS.Enter;
 
-    //se for a mesma porta cai fora...
-    //if is the same communication port, exit.
-    if CommPort=PCommPort then exit;
+      //se for a mesma porta cai fora...
+      //if is the same communication port, exit.
+      if CommPort=PCommPort then exit;
 
-    if PCommPort<>nil then begin
-      if PCommPort.LockedBy=PDriverID then
-        PCommPort.Unlock(PDriverID);
-      PCommPort.DelProtocol(Self);
+      oldPort:=PCommPort;
+      if PCommPort<>nil then begin
+        if PCommPort.LockedBy=PDriverID then
+          PCommPort.Unlock(PDriverID);
+        PCommPort.DelProtocol(Self);
+      end;
+
+      if CommPort<>nil then begin
+        CommPort.AddProtocol(Self);
+      end;
+      PCommPort := CommPort;
+      changed:=true;
+    finally
+      FReadCS.Leave;
+      FWriteCS.Leave;
+      FPause.SetEvent;
     end;
-
-    if CommPort<>nil then begin
-      CommPort.AddProtocol(Self);
+    //redundancy: the old port may have lost its last driver that uses the device, the new
+    //one may have only followers now (no driver lock held: a port may open here)
+    if changed then begin
+      if oldPort<>nil then oldPort.UpdateDeviceUse;
+      if CommPort<>nil then CommPort.UpdateDeviceUse;
     end;
-    PCommPort := CommPort;
   finally
-    FReadCS.Leave;
-    FWriteCS.Leave;
-    FPause.SetEvent;
+    FPortUseCS.Leave;
   end;
 end;
 
@@ -923,6 +1277,8 @@ begin
     end;
 
     DoAddTag(TagObj,false);
+    if FRedundancyAgent<>nil then
+      FRedundancyAgent.TagRegistered(TagObj);
   finally
     if InterLockedExchange(PUpdatingMultipleTags,PUpdatingMultipleTags)=0 then begin
       FReadCS.Leave;
@@ -974,6 +1330,8 @@ begin
     end;
 
     DoDelTag(TagObj);
+    if FRedundancyAgent<>nil then
+      FRedundancyAgent.TagUnregistered(TagObj);
   finally
     if InterLockedExchange(PUpdatingMultipleTags,PUpdatingMultipleTags)=0 then begin
       FReadCS.Leave;
@@ -1097,7 +1455,7 @@ begin
     //copy the values
     SetLength(pkg^.Values, 0);
     pkg^.RequestResult:=ioNone;
-    pkg^.ValueTimeStamp:=CrossNow;
+    pkg^.ClkMonotonicTStamp:=GetTickCount64;
 
     //posta uma mensagem de Leitura por Scan
     //send a message requesting a scanread
@@ -1115,9 +1473,15 @@ function TProtocolDriver.ScanWrite(const tagrec:TTagRec; const Values:TArrayOfDo
 var
    pkg:PScanReqRec;
 begin
+  LogWriteRequest(Self, tagrec, Values, 'scan');
   //read only protocol.
   if GetIsReadOnly then begin
-    tagrec.CallBack(0, Values,Now,tcScanWrite,ioReadOnlyProtocol,tagrec.RealOffset);
+    //o callback e' opcional em toda a API: testar antes de chamar, como faz o
+    //caminho normal logo abaixo.
+    //the callback is optional all over the API: test before calling it, the
+    //same way the normal path below does.
+    if assigned(tagrec.CallBack) then
+      tagrec.CallBack(0, Values,GetTickCount64,tcScanWrite,ioReadOnlyProtocol,tagrec.RealOffset);
     Result:=0;
     exit;
   end;
@@ -1156,7 +1520,7 @@ begin
     //copy the values
     pkg^.Values := Values;
     pkg^.RequestResult:=ioNone;
-    pkg^.ValueTimeStamp:=CrossNow;
+    pkg^.ClkMonotonicTStamp:=GetTickCount64;
 
     //posta uma mensagem de Escrita por Scan
     //send the scanwrite message to thread.
@@ -1176,6 +1540,15 @@ var
   res:TProtocolIOResult;
   Values:TArrayOfDouble;
 begin
+  if RedundancyFollows then begin
+    if FRedundancyAgent<>nil then
+      res:=FRedundancyAgent.FollowerRead(tagrec, Values, true)
+    else
+      res:=ioGatewayUnavailable;
+    if assigned(tagrec.CallBack) then
+      tagrec.CallBack(0, Values,GetTickCount64,tcRead,res,tagrec.RealOffset);
+    exit;
+  end;
   try
     //tenta entrar no Mutex
     //try enter on mutex
@@ -1186,7 +1559,7 @@ begin
     FReadCS.Enter;
     res := DoRead(tagrec,Values,true);
     if assigned(tagrec.CallBack) then
-      tagrec.CallBack(0, Values,CrossNow,tcRead,res,tagrec.RealOffset);
+      tagrec.CallBack(0, Values,GetTickCount64,tcRead,res,tagrec.RealOffset);
   finally
     FReadCS.Leave;
     FWriteCS.Leave;
@@ -1199,8 +1572,22 @@ procedure TProtocolDriver.Write(const tagrec:TTagRec; const Values:TArrayOfDoubl
 var
   res:TProtocolIOResult;
 begin
+  LogWriteRequest(Self, tagrec, Values, 'sync');
   if GetIsReadOnly then begin
-    tagrec.CallBack(0, Values,Now,tcWrite,ioReadOnlyProtocol,tagrec.RealOffset);
+    //vide ScanWrite: callback opcional, testar antes de chamar.
+    //see ScanWrite: the callback is optional, test before calling it.
+    if assigned(tagrec.CallBack) then
+      tagrec.CallBack(0, Values,GetTickCount64,tcWrite,ioReadOnlyProtocol,tagrec.RealOffset);
+    exit;
+  end;
+
+  if RedundancyFollows then begin
+    if FRedundancyAgent<>nil then
+      res:=FRedundancyAgent.FollowerWrite(tagrec, Values, true)
+    else
+      res:=ioGatewayUnavailable;
+    if assigned(tagrec.CallBack) then
+      tagrec.CallBack(0, Values,GetTickCount64,tcWrite,res,tagrec.RealOffset);
     exit;
   end;
 
@@ -1215,11 +1602,137 @@ begin
 
     res := DoWrite(tagrec,Values,true);
     if assigned(tagrec.CallBack) then
-      tagrec.CallBack(0, Values,CrossNow,tcWrite,res,tagrec.RealOffset);
+      tagrec.CallBack(0, Values,GetTickCount64,tcWrite,res,tagrec.RealOffset);
   finally
     FReadCS.Leave;
     FWriteCS.Leave;
     FPause.SetEvent;
+  end;
+end;
+
+procedure TProtocolDriver.DoMultiWrite(var Writes:TMultiWriteArray; Sync:Boolean);
+var
+  i:LongInt;
+begin
+  for i:=0 to High(Writes) do
+    Writes[i].Result := DoWrite(Writes[i].Tag, Writes[i].Values, Sync);
+end;
+
+procedure TProtocolDriver.MultiWrite(var Writes:TMultiWriteArray);
+var
+  i:LongInt;
+begin
+  if Length(Writes)=0 then exit;
+  for i:=0 to High(Writes) do
+    LogWriteRequest(Self, Writes[i].Tag, Writes[i].Values, 'sync (multiple)');
+
+  if GetIsReadOnly then begin
+    for i:=0 to High(Writes) do begin
+      Writes[i].Result := ioReadOnlyProtocol;
+      //vide Write: callback opcional, testar antes de chamar.
+      //see Write: the callback is optional, test before calling it.
+      if assigned(Writes[i].Tag.CallBack) then
+        Writes[i].Tag.CallBack(0, Writes[i].Values, GetTickCount64, tcWrite, ioReadOnlyProtocol, Writes[i].Tag.RealOffset);
+    end;
+    exit;
+  end;
+
+  if RedundancyFollows then begin
+    if FRedundancyAgent<>nil then
+      FRedundancyAgent.FollowerMultiWrite(Writes, true)
+    else
+      for i:=0 to High(Writes) do
+        Writes[i].Result:=ioGatewayUnavailable;
+    for i:=0 to High(Writes) do
+      if assigned(Writes[i].Tag.CallBack) then
+        Writes[i].Tag.CallBack(0, Writes[i].Values, GetTickCount64, tcWrite, Writes[i].Result, Writes[i].Tag.RealOffset);
+    exit;
+  end;
+
+  try
+    //tenta entrar no Mutex
+    //try enter on mutex
+    while not FPause.ResetEvent do
+      CrossThreadSwitch;
+
+    FWriteCS.Enter;
+    FReadCS.Enter;
+
+    DoMultiWrite(Writes, true);
+    for i:=0 to High(Writes) do
+      if assigned(Writes[i].Tag.CallBack) then
+        Writes[i].Tag.CallBack(0, Writes[i].Values, GetTickCount64, tcWrite, Writes[i].Result, Writes[i].Tag.RealOffset);
+  finally
+    FReadCS.Leave;
+    FWriteCS.Leave;
+    FPause.SetEvent;
+  end;
+end;
+
+function TProtocolDriver.ScanMultiWrite(const Writes:TMultiWriteArray):Cardinal;
+var
+  multi:PScanMultiReqRec;
+  pkg:PScanReqRec;
+  i:LongInt;
+begin
+  Result := 0;
+  if Length(Writes)=0 then exit;
+  for i:=0 to High(Writes) do
+    LogWriteRequest(Self, Writes[i].Tag, Writes[i].Values, 'scan (multiple)');
+
+  //read only protocol.
+  if GetIsReadOnly then begin
+    for i:=0 to High(Writes) do
+      if assigned(Writes[i].Tag.CallBack) then
+        Writes[i].Tag.CallBack(0, Writes[i].Values, GetTickCount64, tcScanWrite, ioReadOnlyProtocol, Writes[i].Tag.RealOffset);
+    exit;
+  end;
+
+  try
+    PCallersCS.Enter;
+    //verifica se esta em edição, caso positivo evita o comando.
+    //check if is in design-time.
+    if (csReading in ComponentState) or
+       (csDestroying in ComponentState) then
+       exit;
+
+    New(multi);
+    SetLength(multi^.Requests, Length(Writes));
+    for i:=0 to High(Writes) do begin
+      //cada item e' um pedido de escrita por scan completo, igual ao de ScanWrite: e' assim
+      //que o resultado chega ao tag pelo mesmo caminho de sempre.
+      //each item is a complete scan write request, the same as ScanWrite's: that is how the
+      //result reaches the tag through the usual path.
+      if FScanWriteID=$FFFFFFFF then
+         FScanWriteID := 1
+      else
+         inc(FScanWriteID);
+
+      New(pkg);
+      FillByte(pkg^,SizeOf(Pkg^),0);
+      pkg^.Tag:=Writes[i].Tag;
+      pkg^.Tag.Path:=Writes[i].Tag.Path;
+      pkg^.Tag.ID:=FScanWriteID;
+      pkg^.Values := Writes[i].Values;
+      pkg^.RequestResult:=ioNone;
+      pkg^.ClkMonotonicTStamp:=GetTickCount64;
+      multi^.Requests[i] := pkg;
+      if i=0 then
+        Result := FScanWriteID;
+    end;
+
+    if (PScanReadThread<>nil) then begin
+      PScanReadThread.ScanMultiWrite(multi);
+      CrossThreadSwitch;
+    end else begin
+      for i:=0 to High(multi^.Requests) do
+        Dispose(multi^.Requests[i]);
+      SetLength(multi^.Requests, 0);
+      Dispose(multi);
+      Result := 0;
+    end;
+  finally
+    PCallersCS.Leave;
   end;
 end;
 
@@ -1237,6 +1750,17 @@ end;
 function TProtocolDriver.HasTabBuilderEditor: Boolean;
 begin
   Result:=False;
+end;
+
+function TProtocolDriver.SupportsListTags: Boolean;
+begin
+  Result:=false;
+end;
+
+function TProtocolDriver.ListTags(out Tags: TPLCTagInfoArray; ForceReload: Boolean): TProtocolIOResult;
+begin
+  SetLength(Tags, 0);
+  Result:=ioIllegalFunction;
 end;
 
 procedure TProtocolDriver.CommPortCallBack(var Result:TIOPacket);
@@ -1269,6 +1793,11 @@ end;
 
 procedure TProtocolDriver.SafeScanRead(Sender:TObject; var NeedSleep:LongInt);
 begin
+   //a follower (or a driver looking for its master) never talks to the device
+   if RedundancyFollows then begin
+     NeedSleep:=20;
+     exit;
+   end;
    try
       FPause.WaitFor($FFFFFFFF);
       FWriteCS.Enter;
@@ -1289,6 +1818,14 @@ begin
     exit;
   end;
 
+  if RedundancyFollows then begin
+    if FRedundancyAgent<>nil then
+      Result:=FRedundancyAgent.FollowerWrite(TagRec, values, false)
+    else
+      Result:=ioGatewayUnavailable;
+    exit;
+  end;
+
   try
     //tenta entrar no Mutex
     //try enter on mutex
@@ -1306,8 +1843,64 @@ begin
   end;
 end;
 
+procedure TProtocolDriver.SafeScanMultiWrite(const Requests:TScanReqRecArray);
+var
+  Writes:TMultiWriteArray;
+  i:LongInt;
+begin
+  if GetIsReadOnly then begin
+    for i:=0 to High(Requests) do
+      Requests[i]^.RequestResult := ioReadOnlyProtocol;
+    exit;
+  end;
+
+  SetLength(Writes, Length(Requests));
+  for i:=0 to High(Requests) do begin
+    Writes[i].Tag := Requests[i]^.Tag;
+    Writes[i].Values := Requests[i]^.Values;
+    Writes[i].Result := ioNone;
+  end;
+
+  if RedundancyFollows then begin
+    if FRedundancyAgent<>nil then
+      FRedundancyAgent.FollowerMultiWrite(Writes, false)
+    else
+      for i:=0 to High(Writes) do
+        Writes[i].Result:=ioGatewayUnavailable;
+    for i:=0 to High(Requests) do
+      Requests[i]^.RequestResult := Writes[i].Result;
+    exit;
+  end;
+
+  try
+    //tenta entrar no Mutex
+    //try enter on mutex
+    while not FPause.ResetEvent do
+      CrossThreadSwitch;
+
+    FWriteCS.Enter;
+    FReadCS.Enter;
+
+    DoMultiWrite(Writes, false);
+  finally
+    FReadCS.Leave;
+    FWriteCS.Leave;
+    FPause.SetEvent;
+  end;
+
+  for i:=0 to High(Requests) do
+    Requests[i]^.RequestResult := Writes[i].Result;
+end;
+
 function  TProtocolDriver.SafeSingleScanRead(var TagRec:TTagRec; var values:TArrayOfDouble):TProtocolIOResult;
 begin
+  if RedundancyFollows then begin
+    if FRedundancyAgent<>nil then
+      Result:=FRedundancyAgent.FollowerRead(TagRec, values, false)
+    else
+      Result:=ioGatewayUnavailable;
+    exit;
+  end;
   try
     //tenta entrar no Mutex
     //try enter on mutex
@@ -1335,7 +1928,14 @@ begin
 
     FReadCS.Enter;
 
-    DoGetValue(TagRec,values);
+    if RedundancyFollows then begin
+      if (FRedundancyAgent=nil) or (not Assigned(TagRec.CallBack)) or
+         (not FRedundancyAgent.FollowerGetValue(TTag(TMethod(TagRec.CallBack).Data), values, 0)) then begin
+        values.LastQueryResult:=ioGatewayUnavailable;
+        values.ClkMonotonicTStamp:=GetTickCount64;
+      end;
+    end else
+      DoGetValue(TagRec,values);
   finally
     FReadCS.Leave;
     FPause.SetEvent;
@@ -1344,16 +1944,19 @@ end;
 
 function  TProtocolDriver.GetMultipleValues(var MultiValues:TArrayOfScanUpdateRec):LongInt;
 var
-  t, valueSet:LongInt;
+  t, valueSet, IntTagCount:LongInt;
   first:Boolean;
   tagiface:IScanableTagInterface;
   tr:TTagRec;
-  remainingMs:Int64;
+  remainingMs, waitDue:Int64;
   ScanReadRec:TScanReadRec;
-  doneOne, PortError:Boolean;
+  doneOne, PortError, PortRecovered, follows:Boolean;
   ErrorStatus: TProtocolIOResult;
+  agent:TRedundancyDriverHooks;
 begin
   doneOne:=false;
+  //(it was never set: whether the first tag counted depended on what the stack held)
+  first:=true;
   try
     Result:=0;
     valueSet:=-1;
@@ -1367,8 +1970,11 @@ begin
 
     if ComponentState*[csDestroying]<>[] then exit;
     PortError:=false;
+    follows:=RedundancyFollows;
+    agent:=FRedundancyAgent;
 
-    if NeedsExternalPort then begin
+    //a follower does not use its port: the values come from the master
+    if NeedsExternalPort and not follows then begin
       if (PCommPort=nil) then begin
         PortError:=true;
         ErrorStatus:=ioNullCommPort;
@@ -1380,9 +1986,16 @@ begin
       end;
     end;
 
+    IntTagCount := TagCount;
+    PortRecovered := PPortWasInError and (not PortError);
+    PPortWasInError := PortError;
+
     for t:=0 to TagCount-1 do begin
-      if Supports(Tag[t], IScanableTagInterface) then begin
-        tagiface:=Tag[t] as IScanableTagInterface;
+      //Supports with the out parameter, not "as": the cast goes through a hidden temporary
+      //that holds the tag too and is only released in the epilogue, after the lock (see below)
+      //the master reads the tags of its followers too, but they are not delivered here
+      if (agent<>nil) and agent.IsShadowTag(Tag[t]) then continue;
+      if Supports(Tag[t], IScanableTagInterface, tagiface) then begin
         if tagiface.IsValidTag then begin
 
           if PReadSomethingAlways then
@@ -1398,36 +2011,73 @@ begin
               first:=false;
             end else
               Result := Min(remainingMs, Result);
-          end else begin
+          end;
+
+          //A driver that reads tags ahead of their time (PDeliverReadAhead) may have a value newer
+          //than the tag's own for a tag that is not due: it is handed over too, without changing
+          //the wait above.
+          if (remainingMs<=0) or (PDeliverReadAhead and PReadSomethingAlways) then begin
 
             tagiface.BuildTagRec(tr,0,0);
             SetLength(ScanReadRec.Values, tr.Size);
             if PortError then begin
-              ScanReadRec.ValuesTimestamp:=CrossNow;
+              ScanReadRec.ClkMonotonicTStamp:=GetTickCount64;
               ScanReadRec.LastQueryResult:=ErrorStatus;
               ScanReadRec.Offset:=0;
               ScanReadRec.ReadFaults:=0;
               ScanReadRec.ReadsOK:=0;
               ScanReadRec.RealOffset:=0;
+            end else if follows then begin
+              //nothing from the master yet: not handed over (stamp 0)
+              if (agent=nil) or (not agent.FollowerGetValue(Tag[t], ScanReadRec, tagiface.GetLastUpdateTimestamp)) then begin
+                ScanReadRec.ClkMonotonicTStamp:=0;
+                ScanReadRec.LastQueryResult:=ioNone;
+              end;
             end else
               DoGetValue(tr, ScanReadRec);
 
-            if ScanReadRec.ValuesTimestamp>tagiface.GetLastUpdateTimestamp then begin
+            //The port came back after an outage: the stamp of what the driver read can be older than
+            //the stamp of the last error handed to the tag (the error is stamped when it is handed
+            //over, the pass may have started with the port still closed). The tag would drop that
+            //value and, for a tag that is only told when its value changes, keep the old one for
+            //good. The first pass after the outage hands over what the driver has, newer or not.
+            if PortRecovered and (ScanReadRec.LastQueryResult=ioOk) and
+               (ScanReadRec.ClkMonotonicTStamp<=tagiface.GetLastUpdateTimestamp) then
+              ScanReadRec.ClkMonotonicTStamp:=tagiface.GetLastUpdateTimestamp+1;
+
+            if (remainingMs<=0) and (ScanReadRec.ClkMonotonicTStamp<=tagiface.GetLastUpdateTimestamp) then begin
+              //A tag whose time has come and that the driver has not read yet. It must not be left
+              //out of the wait: if only the tags that got a value counted, a slow tag that did
+              //(1000 ms) made the update thread sleep ~1 s while a fast one (15 ms) sat there
+              //waiting for its turn - its value then reached the screen once a second. A fraction
+              //of its update time (never over MaxWaitForDueTag, never under 1) is the longest it
+              //has to wait for the driver to read it.
+              waitDue:=tagiface.GetUpdateTime div 4;
+              if waitDue>MaxWaitForDueTag then waitDue:=MaxWaitForDueTag;
+              if waitDue<1 then waitDue:=1;
+              if first then begin
+                Result:=waitDue;
+                first:=false;
+              end else
+                Result:=Min(waitDue, Result);
+            end;
+
+            if ScanReadRec.ClkMonotonicTStamp>tagiface.GetLastUpdateTimestamp then begin
               //calcula o tempo para a proxima atualização
               if first then begin
-                 Result:=tagiface.GetUpdateTime-MilliSecondsBetween(CrossNow,ScanReadRec.ValuesTimestamp);
+                 Result:=tagiface.GetUpdateTime-(GetTickCount64 - ScanReadRec.ClkMonotonicTStamp);
                  first:=false;
                end else
-                 Result := Min(tagiface.GetUpdateTime-MilliSecondsBetween(CrossNow,ScanReadRec.ValuesTimestamp), Result);
+                 Result := Min(tagiface.GetUpdateTime-(GetTickCount64 - ScanReadRec.ClkMonotonicTStamp), Result);
 
               doneOne:=true;
               inc(valueSet);
               SetLength(MultiValues,valueSet+1);
 
-              MultiValues[valueSet].LastResult    :=ScanReadRec.LastQueryResult;
-              MultiValues[valueSet].CallBack      :=tr.CallBack;
-              MultiValues[valueSet].Values        :=ScanReadRec.Values;
-              MultiValues[valueSet].ValueTimeStamp:=ScanReadRec.ValuesTimestamp;
+              MultiValues[valueSet].LastResult        :=ScanReadRec.LastQueryResult;
+              MultiValues[valueSet].CallBack          :=tr.CallBack;
+              MultiValues[valueSet].Values            :=ScanReadRec.Values;
+              MultiValues[valueSet].ClkMonotonicTStamp:=ScanReadRec.ClkMonotonicTStamp;
             end;
           end;
         end;
@@ -1435,8 +2085,16 @@ begin
     end;
 
   finally
+    //The last tag's interface must go before the lock does: once FReadCS is free, RemoveTag
+    //may let the tag be destroyed (the 50 ms below gave it all the time it needed), and the
+    //_Release of the function's epilogue then ran on a freed object - an access violation
+    //that also skipped the finalization of ScanReadRec (24 bytes leaked) and was swallowed
+    //by the update loop (ut.scanlog ATagDestroyedWhileTheDriverWaitsIsNotTouchedAfterwards).
+    tagiface:=nil;
     FReadCS.Leave;
     FPause.SetEvent;
+    if (ErrorStatus in [ioNullCommPort, ioCommPortClosed]) or (IntTagCount<=0) then
+      Sleep(50);
   end;
 end;
 
@@ -1564,6 +2222,304 @@ end;
 procedure TProtocolDriver.PortDisconnected(Sender: TObject);
 begin
 
+end;
+
+procedure TProtocolDriver.SetRedundancy(AValue:TDriverRedundancy);
+begin
+  FRedundancy.Assign(AValue);
+end;
+
+procedure TProtocolDriver.RedundancySettingsChanged(Sender:TObject);
+var
+  old:TRedundancyRole;
+begin
+  //at design time there is no redundancy: the driver stays standalone (the Tag Builders
+  //and the editors talk to the device through it)
+  if csDesigning in ComponentState then exit;
+
+  //no scan while a redundant driver has not found its role (also while it is loaded)
+  old:=GetRedundancyRole;
+  if FRedundancy.Mode<>rmDisabled then begin
+    if old=rrStandalone then begin
+      InterLockedExchange(FRedundancyRole, Ord(rrElecting));
+      RedundancyAccessChanged(old, rrElecting);
+    end;
+  end else if FRedundancyAgent=nil then begin
+    InterLockedExchange(FRedundancyRole, Ord(rrStandalone));
+    RedundancyAccessChanged(old, rrStandalone);
+  end;
+
+  if [csLoading, csReading, csDesigning, csDestroying]*ComponentState<>[] then exit;
+  StartRedundancyAgent;
+end;
+
+procedure TProtocolDriver.Loaded;
+begin
+  inherited Loaded;
+  if [csDesigning]*ComponentState<>[] then exit;
+  StartRedundancyAgent;
+end;
+
+procedure TProtocolDriver.StartRedundancyAgent;
+var
+  c:LongInt;
+  agent:TRedundancyAgent;
+begin
+  if FRedundancyAgent=nil then begin
+    if FRedundancy.Mode=rmDisabled then exit;
+    agent:=TRedundancyAgent.Create(Self);
+    //the tags already registered (loaded before the driver, for instance) are told at once,
+    //and no AddTag/RemoveTag can slip between the list and the agent taking over
+    try
+      while not FPause.ResetEvent do
+        CrossThreadSwitch;
+      FWriteCS.Enter;
+      FReadCS.Enter;
+      FRedundancyAgent:=agent;
+      for c:=0 to PTags.Count-1 do
+        agent.TagRegistered(PTags.Items[c]);
+    finally
+      FReadCS.Leave;
+      FWriteCS.Leave;
+      FPause.SetEvent;
+    end;
+  end;
+  TRedundancyAgent(FRedundancyAgent).SettingsChanged;
+end;
+
+function TProtocolDriver.GetRedundancyRole:TRedundancyRole;
+begin
+  Result:=TRedundancyRole(InterLockedExchangeAdd(FRedundancyRole, 0));
+end;
+
+function TProtocolDriver.RedundancyFollows:Boolean;
+begin
+  Result:=GetRedundancyRole in [rrElecting, rrFollower];
+end;
+
+procedure TProtocolDriver.SetRedundancyRole(NewRole:TRedundancyRole);
+var
+  old:TRedundancyRole;
+begin
+  try
+    while not FPause.ResetEvent do
+      CrossThreadSwitch;
+    FWriteCS.Enter;
+    FReadCS.Enter;
+    old:=TRedundancyRole(InterLockedExchange(FRedundancyRole, Ord(NewRole)));
+  finally
+    FReadCS.Leave;
+    FWriteCS.Leave;
+    FPause.SetEvent;
+  end;
+  if old=NewRole then exit;
+  RedundancyAccessChanged(old, NewRole);
+  if PSLogWants(lcConnection, llInfo) then
+    PSLog(Self, lcConnection, llInfo, Format('redundancy role: %s -> %s',
+          [RedundancyRoleName(old), RedundancyRoleName(NewRole)]));
+  if Assigned(FOnRedundancyRoleChange) and not (csDestroying in ComponentState) then
+    TThread.Queue(nil, @DoRedundancyRoleChange);
+end;
+
+function TProtocolDriver.AccessOf(Role:TRedundancyRole):Boolean;
+begin
+  Result:=Role in [rrStandalone, rrMaster];
+end;
+
+function TProtocolDriver.DeviceAccessAllowed:Boolean;
+begin
+  Result:=(csDesigning in ComponentState) or AccessOf(GetRedundancyRole);
+end;
+
+procedure TProtocolDriver.DeviceAccessChanged(Allowed:Boolean);
+begin
+end;
+
+procedure TProtocolDriver.RedundancyTransportGone(Sender:TObject);
+begin
+  //the transport (a TRedundancyManager) is being destroyed: the agent lets go of it before
+  //this returns, then starts again on the default transport
+  if FRedundancyAgent<>nil then
+    TRedundancyAgent(FRedundancyAgent).DetachTransport;
+  //the owner is going too: nothing to start again
+  if not (csDestroying in ComponentState) then
+    RedundancySettingsChanged(Self);
+end;
+
+function TProtocolDriver.LocalDeviceConnected:Boolean;
+var
+  port:TCommPortDriver;
+begin
+  port:=PCommPort;
+  Result:=(port<>nil) and port.LocalReallyActive;
+end;
+
+procedure TProtocolDriver.SetMasterDeviceConnected(AValue:Boolean);
+begin
+  if InterLockedExchange(FMasterDeviceConnected, Ord(AValue))=Ord(AValue) then exit;
+  if csDestroying in ComponentState then exit;
+  //a port standing by shows it (ReallyActive and its events)
+  FPortUseCS.Enter;
+  try
+    if PCommPort<>nil then
+      PCommPort.MasterDeviceStateChanged;
+  finally
+    FPortUseCS.Leave;
+  end;
+end;
+
+function TProtocolDriver.DeviceConnected:Boolean;
+begin
+  if RedundancyFollows then
+    Result:=InterLockedExchangeAdd(FMasterDeviceConnected, 0)<>0
+  else
+    Result:=LocalDeviceConnected;
+end;
+
+procedure TProtocolDriver.RedundancyAccessChanged(OldRole, NewRole:TRedundancyRole);
+var
+  allowed:Boolean;
+begin
+  allowed:=AccessOf(NewRole);
+  if AccessOf(OldRole)=allowed then exit;
+  if csDestroying in ComponentState then exit;
+  //a connection of the driver's own goes before the port, as the port goes before it
+  //comes back: the device never sees the old master and the new one at once from here
+  if not allowed then
+    try
+      DeviceAccessChanged(false);
+    except
+      on E:Exception do
+        PSLog(Self, lcConnection, llError, 'DeviceAccessChanged raised '+E.ClassName+': '+E.Message);
+    end;
+  FPortUseCS.Enter;
+  try
+    if PCommPort<>nil then
+      PCommPort.UpdateDeviceUse;
+  finally
+    FPortUseCS.Leave;
+  end;
+  if allowed then
+    try
+      DeviceAccessChanged(true);
+    except
+      on E:Exception do
+        PSLog(Self, lcConnection, llError, 'DeviceAccessChanged raised '+E.ClassName+': '+E.Message);
+    end;
+end;
+
+procedure TProtocolDriver.DoRedundancyRoleChange;
+begin
+  if Assigned(FOnRedundancyRoleChange) then
+    FOnRedundancyRoleChange(Self);
+end;
+
+procedure TProtocolDriver.RedundancyGetValues(const Recs:array of TTagRec; var Values:array of TScanReadRec);
+var
+  i:LongInt;
+  err:TProtocolIOResult;
+  portError:Boolean;
+begin
+  try
+    while not FPause.ResetEvent do
+      CrossThreadSwitch;
+    FReadCS.Enter;
+
+    portError:=false;
+    err:=ioNone;
+    if NeedsExternalPort then begin
+      if PCommPort=nil then begin
+        portError:=true;
+        err:=ioNullCommPort;
+      end else if not PCommPort.ReallyActive then begin
+        portError:=true;
+        err:=ioCommPortClosed;
+      end;
+    end;
+
+    for i:=0 to High(Recs) do begin
+      SetLength(Values[i].Values, Recs[i].Size);
+      Values[i].Offset:=Recs[i].OffSet;
+      Values[i].RealOffset:=Recs[i].RealOffset;
+      Values[i].ReadsOK:=0;
+      Values[i].ReadFaults:=0;
+      Values[i].ClkMonotonicTStamp:=0;
+      Values[i].LastQueryResult:=ioNone;
+      if portError then begin
+        Values[i].LastQueryResult:=err;
+        Values[i].ClkMonotonicTStamp:=GetTickCount64;
+      end else
+        DoGetValue(Recs[i], Values[i]);
+    end;
+  finally
+    FReadCS.Leave;
+    FPause.SetEvent;
+  end;
+end;
+
+function TProtocolDriver.RedundancyWrite(const TagRec:TTagRec; const Values:TArrayOfDouble; Sync:Boolean):TProtocolIOResult;
+begin
+  LogWriteRequest(Self, TagRec, Values, 'redundancy follower');
+  if GetIsReadOnly then exit(ioReadOnlyProtocol);
+  if RedundancyFollows then exit(ioGatewayUnavailable);
+  try
+    while not FPause.ResetEvent do
+      CrossThreadSwitch;
+    FWriteCS.Enter;
+    FReadCS.Enter;
+    Result:=DoWrite(TagRec, Values, Sync);
+  finally
+    FReadCS.Leave;
+    FWriteCS.Leave;
+    FPause.SetEvent;
+  end;
+end;
+
+procedure TProtocolDriver.RedundancyMultiWrite(var Writes:TMultiWriteArray; Sync:Boolean);
+var
+  i:LongInt;
+  res:TProtocolIOResult;
+begin
+  for i:=0 to High(Writes) do
+    LogWriteRequest(Self, Writes[i].Tag, Writes[i].Values, 'redundancy follower (multiple)');
+  res:=ioNone;
+  if GetIsReadOnly then
+    res:=ioReadOnlyProtocol
+  else if RedundancyFollows then
+    res:=ioGatewayUnavailable;
+  if res<>ioNone then begin
+    for i:=0 to High(Writes) do
+      Writes[i].Result:=res;
+    exit;
+  end;
+  try
+    while not FPause.ResetEvent do
+      CrossThreadSwitch;
+    FWriteCS.Enter;
+    FReadCS.Enter;
+    DoMultiWrite(Writes, Sync);
+  finally
+    FReadCS.Leave;
+    FWriteCS.Leave;
+    FPause.SetEvent;
+  end;
+end;
+
+function TProtocolDriver.RedundancyRead(const TagRec:TTagRec; out Values:TArrayOfDouble; Sync:Boolean):TProtocolIOResult;
+begin
+  Values:=nil;
+  if RedundancyFollows then exit(ioGatewayUnavailable);
+  try
+    while not FPause.ResetEvent do
+      CrossThreadSwitch;
+    FWriteCS.Enter;
+    FReadCS.Enter;
+    Result:=DoRead(TagRec, Values, Sync);
+  finally
+    FReadCS.Leave;
+    FWriteCS.Leave;
+    FPause.SetEvent;
+  end;
 end;
 
 initialization

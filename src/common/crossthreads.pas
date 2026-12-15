@@ -5,7 +5,7 @@ unit crossthreads;
 interface
 
 uses
-  Classes, SysUtils, ctypes, crossevent, syncobjs
+  Classes, SysUtils, ctypes, crossevent, syncobjs, pscadalog
   {$IF defined(WIN32) or defined(WIN64) or defined(WINCE)}
   , Windows;
   {$ELSEIF defined(freebsd) or defined(darwin)}
@@ -31,8 +31,29 @@ type
 
   TpSCADACoreAffinityThread = class(TThread)
   private
+    FLogOwner:TObject;
     function GetUniqueID:Int64;
+  protected
+    {$IFDEF PORTUGUES}
+    //: Publica uma mensagem no log com LogOwner (ou a propria thread) como fonte.
+    {$ELSE}
+    //: Posts a log message with LogOwner (or the thread itself) as the source.
+    {$ENDIF}
+    procedure Log(Category:TpSCADALogCategory; Level:TpSCADALogLevel; const Msg:String);
   public
+    {$IFDEF PORTUGUES}
+    {:
+    Fonte das mensagens de log da thread (ex.: o driver dono dela). Sem ele, a
+    fonte e' a propria thread (o nome da classe).
+    }
+    {$ELSE}
+    {:
+    Source of the thread's log messages (e.g. the driver that owns it).
+    Without it the source is the thread itself (its class name).
+    }
+    {$ENDIF}
+    property LogOwner:TObject read FLogOwner write FLogOwner;
+
     constructor Create(CreateSuspended: Boolean; const StackSize: SizeUInt=
   DefaultStackSize);
 
@@ -100,10 +121,20 @@ begin
   while not FEndLoop.ResetEvent do;
   while not FStartLoop.SetEvent do;
 
-  while not Terminated do
-    Loop;
+  Log(lcThread, llDebug, ClassName+' started');
+  try
+    while not Terminated do
+      Loop;
+  except
+    //the thread ends as before (FatalException), but it is no longer silent
+    on E:Exception do begin
+      Log(lcThread, llError, Format('%s stopped by an exception: %s: %s', [ClassName, E.ClassName, E.Message]));
+      raise;
+    end;
+  end;
 
   LoopTerminated;
+  Log(lcThread, llDebug, ClassName+' finished');
 
   while not FEndLoop.SetEvent do;
 end;
@@ -140,23 +171,48 @@ end;
 
 procedure TpSCADACoreAffinityThreadWithLoop.WaitLoopStarts;
 begin
+  //FStartLoop e FEndLoop sao sinalizados dentro do Execute, e as tres esperas
+  //abaixo aguardam por eles sem prazo. So' que a RTL nao chama Execute quando a
+  //thread foi criada suspensa e ja' esta terminada na hora em que enfim e'
+  //escalonada - ver "if not(LThread.FTerminated)" em rtl/unix/tthread.inc.
+  //Nesse caso os eventos nunca vem e a espera nao acaba mais. Finished, que a
+  //RTL marca com o Execute tendo rodado ou nao, e' a saida: e' so' leitura, e
+  //nao toca nos objetos de evento, que a esta altura ja' podem ter sido
+  //liberados por quem esperava.
+  //FStartLoop and FEndLoop are signaled inside Execute, and the three waits
+  //below wait on them with no deadline. But the RTL does not call Execute when
+  //the thread was created suspended and is already terminated by the time it
+  //finally gets scheduled - see "if not(LThread.FTerminated)" in
+  //rtl/unix/tthread.inc. In that case the events never come and the wait never
+  //ends. Finished, which the RTL sets whether Execute ran or not, is the way
+  //out: it is read only, and does not touch the event objects, which by then
+  //may already have been freed by whoever was waiting.
   if Assigned(FStartLoop) then
-    while FStartLoop.WaitFor($FFFFFFFF)<>wrSignaled do
+    while (FStartLoop.WaitFor(1)<>wrSignaled) and (not Finished) do
       CheckSynchronize(1);
 end;
 
 procedure TpSCADACoreAffinityThreadWithLoop.WaitForLoopTerminates;
 begin
+  //: @seealso(WaitLoopStarts) para o porque do teste de Finished
   if Assigned(self.FEndLoop) and (MainThreadID=GetCurrentThreadId) then
-    while FEndLoop.WaitFor(1)<>wrSignaled do
+    while (FEndLoop.WaitFor(1)<>wrSignaled) and (not Finished) do
       CheckSynchronize(1);
 end;
 
 function TpSCADACoreAffinityThreadWithLoop.WaitEnd(const Timeout: Integer
   ): TWaitResult;
 begin
-  Result:=wrAbandoned;
   Result:=FEndLoop.WaitFor(Timeout);
+
+  //quem chama isto o faz em laco, ate' vir wrSignaled. A thread pode ter
+  //acabado sem passar pelo Execute, e ai o evento nunca vem - mas ela acabou.
+  //: @seealso(WaitLoopStarts)
+  //callers loop on this until wrSignaled comes. The thread may have finished
+  //without going through Execute, in which case the event never comes - but it
+  //did finish.
+  if (Result<>wrSignaled) and Finished then
+    Result:=wrSignaled;
 end;
 
 { TMultiCoreThread }
@@ -196,13 +252,21 @@ end;
 {$ELSEIF defined(freebsd) or defined(darwin)}
 var
   mib: array[0..1] of cint;
-  len: cint;
+  len: csize_t;
   t: cint;
 begin
   mib[0] := CTL_HW;
   mib[1] := HW_NCPU;
+  t   := 1;
+  //oldlenp is a psize_t, so len must have the size of a size_t, not of a cint.
   len := sizeof(t);
-  fpsysctl(pchar(@mib), 2, @t, @len, Nil, 0);
+  //since fpc 3.0.4 the first argument of fpsysctl is a pcint (it was a pchar).
+  {$IF defined(FPC_FULLVERSION) AND (FPC_FULLVERSION >= 30004)}
+  if fpsysctl(pcint(@mib[0]), 2, @t, @len, Nil, 0)<>0 then
+  {$ELSE}
+  if fpsysctl(pchar(@mib[0]), 2, @t, @len, Nil, 0)<>0 then
+  {$IFEND}
+    t:=1;
   Result:=t;
 end;
 {$ELSEIF defined(linux)}
@@ -217,6 +281,16 @@ end;
 
 var
   CurrentCore:cint32 = 1; //Core Number 0 reserved to mainthread;
+
+procedure TpSCADACoreAffinityThread.Log(Category:TpSCADALogCategory;
+  Level:TpSCADALogLevel; const Msg:String);
+begin
+  if not PSLogWants(Category, Level) then exit;
+  if FLogOwner<>nil then
+    PSLog(FLogOwner, Category, Level, Msg)
+  else
+    PSLog(Self, Category, Level, Msg);
+end;
 
 function TpSCADACoreAffinityThread.GetUniqueID: Int64;
 begin

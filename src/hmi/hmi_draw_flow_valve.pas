@@ -101,9 +101,17 @@ begin
     AValue.AddTagChangeHandler(@TagChangeCallBack);
     AValue.AddRemoveTagHandler(@RemoveTagCallBack);
     FPLCTag := AValue;
-    UpdateValve;
   end;
   FPLCTag := AValue;
+  //sem tag nao ha' valor: o Infinity que o recalculo usa nao casa com faixa
+  //nenhuma, entao quem responde e' a zona padrao - onde mora o desenho de
+  //"sem comunicacao". Ate' agora ninguem chamava o recalculo neste caminho
+  //e o desenho do ultimo valor ficava na tela.
+  //with no tag there is no value: the Infinity the recalculation uses matches
+  //no range, so the default zone answers - which is where the "no
+  //communication" drawing lives. Until now nobody called the recalculation on
+  //this path and the last value's drawing stayed on screen.
+  UpdateValve;
 end;
 
 procedure THMICustomLinkedFlowValve.WriteFaultCallBack(Sender: TObject);
@@ -118,8 +126,10 @@ end;
 
 procedure THMICustomLinkedFlowValve.RemoveTagCallBack(Sender: TObject);
 begin
-  if FPLCTag=Sender then
+  if FPLCTag=Sender then begin
     FPLCTag:=nil;
+    UpdateValve;
+  end;
 end;
 
 procedure THMICustomLinkedFlowValve.UpdateValve;
@@ -139,6 +149,13 @@ var
   zone: THMIFlowZone;
   value:Double = Infinity;
 begin
+  //ver THMIAnimation.RefreshAnimation (hmianimation.pas) para o padrao
+  //deste guard: uma chamada enfileirada via Application.QueueAsyncCall pode
+  //so' ser atendida durante o encerramento do app.
+  //see THMIAnimation.RefreshAnimation (hmianimation.pas) for the pattern
+  //behind this guard: a call queued via Application.QueueAsyncCall may only
+  //get handled during app shutdown.
+  if FSimulateAppShutdown or Application.Terminated or (AppDoNotCallAsyncQueue in Application.Flags) then exit;
   if [csReading,csLoading,csDestroying]*ComponentState<>[] then exit;
   if Assigned(FPLCTag) then
     value:=(FPLCTag as ITagNumeric).GetValue;
@@ -150,7 +167,12 @@ begin
     if FCurrentZone<>nil then begin
        FZoneTimer.Interval := FCurrentZone.BlinkTime;
        FZoneTimer.Enabled :=  FCurrentZone.BlinkWith<>(-1);
-    end;
+    end else
+       //sem estado nenhum o temporizador nao pode ficar ligado: o NextZone
+       //entra em cima de FCurrentZone nulo.
+       //with no state at all the timer cannot stay on: NextZone would run on
+       //a nil FCurrentZone.
+       FZoneTimer.Enabled := false;
   end;
 end;
 
@@ -186,8 +208,12 @@ end;
 
 procedure THMICustomFlowValve.UpdateFlow;
 begin
-  if assigned(FCurrentZone) and Assigned(FInputPolyline) and assigned(FOutputPolyline) then begin
-    if FCurrentZone.Flow then
+  if assigned(FCurrentZone) and assigned(FOutputPolyline) then begin
+    //sem linha de entrada nao ha' o que passar adiante: a saida fica vazia em
+    //vez de guardar a ultima cor que recebeu.
+    //with no input line there is nothing to pass on: the output goes empty
+    //instead of keeping the last colour it was given.
+    if FCurrentZone.Flow and Assigned(FInputPolyline) then
       FOutputPolyline.LineColor:=FInputPolyline.LineColor
     else
       FOutputPolyline.LineColor:=FOutputPolyline.EmptyColor;
@@ -211,6 +237,7 @@ procedure THMICustomFlowValve.NotifyFree(const WhoWasDestroyed: THMIFlowPolyline
 begin
   if WhoWasDestroyed=FInputPolyline then FInputPolyline:=nil;
   if WhoWasDestroyed=FOutputPolyline then FOutputPolyline:=nil;
+  UpdateFlow;
 end;
 
 procedure THMICustomFlowValve.NotifyChange(const WhoChanged: THMIFlowPolyline);
@@ -286,11 +313,19 @@ begin
 
     if AComponent=FOutputPolyline then
       FOutputPolyline:=nil;
+
+    if [csDestroying]*ComponentState=[] then
+      UpdateFlow;
   end;
 end;
 
 procedure THMICustomFlowValve.NextZone(Sender: TObject);
 begin
+  if FCurrentZone=nil then begin
+    FZoneTimer.Enabled:=false;
+    exit;
+  end;
+
   if FCurrentZone.BlinkWith<0 then
     FZoneTimer.Enabled:=false
   else begin

@@ -102,6 +102,9 @@ type
   TTCP_UDPPort = class(TCommPortDriver)
   private
     fPortID:TPortUniqueID;
+    //qualified with the unit name because the Windows unit also declares a
+    //TCriticalSection (the win32 api record) and it comes later on the uses.
+    fPortIDCS:syncobjs.TCriticalSection;
     FHostName:AnsiString;
     FPortNumber:LongInt;
     FTimeout:LongInt;
@@ -110,6 +113,7 @@ type
     FExclusiveReaded:Boolean;
 
     FConnectThread:TConnectThread;
+    PRWTimeout: LongInt;
     procedure DoReconnect;
 
     function  GetEnableAutoReconect: Boolean;
@@ -120,6 +124,7 @@ type
 
     procedure SetHostname(target:Ansistring);
     procedure SetPortNumber(pn:LongInt);
+    procedure SetRWTimeout(AValue: LongInt);
     procedure SetTimeout(t:LongInt);
     procedure SetPortType(pt:TPortType);
     procedure SetExclusive(b:Boolean);
@@ -127,6 +132,8 @@ type
   protected
     //: @exclude
     procedure Loaded; override;
+    //: 'host:port TCP' or 'host:port UDP'.
+    function LogDescription:String; override;
     //: @seealso(TCommPortDriver.Read)
     procedure Read(Packet:PIOPacket); override;
     //: @seealso(TCommPortDriver.Write)
@@ -157,8 +164,11 @@ type
     //: @exclude
     destructor  Destroy; override;
 
-    //: @seealso TCommPortDriver.ReallyActive
-    function ReallyActive: Boolean; override;
+    //: @seealso TCommPortDriver.LocalReallyActive
+    function LocalReallyActive: Boolean; override;
+
+    //: @seealso TCommPortDriver.WaitForData
+    function WaitForData(TimeoutMs:LongInt):Boolean; override;
 
     //: @seealso TCommPortDriver.RenewHandle
     procedure RenewHandle; override;
@@ -225,6 +235,13 @@ type
     {$ENDIF}
     property ReconnectRetryInterval:Integer read GetReconnectInterval write SetReconnectInterval stored true default 5000;
 
+    {$IFDEF PORTUGUES}
+    {: Informa o tempo em milisegundos entre uma leitura e uma escrita. }
+    {$ELSE}
+    {: Delay between commands of read and write. }
+    {$ENDIF}
+    property WriteReadDelay:LongInt read PRWTimeout write SetRWTimeout stored true default 0;
+
     //: @seealso TCommPortDriver.OnCommPortOpened
     property OnCommPortOpened;
     //: @seealso TCommPortDriver.OnCommPortOpenError
@@ -243,7 +260,8 @@ type
 
 implementation
 
-uses hsstrings, dateutils, sysutils, hsutils;
+uses hsstrings, dateutils, sysutils, hsutils, math, pscadalog
+  {$IFDEF UNIX}, BaseUnix{$ENDIF};
 
 { TConnectThread }
 
@@ -289,11 +307,11 @@ procedure TConnectThread.Execute;
 var
   msg: TMSMsg;
   Ok, ReconnectTimerRunning:Boolean;
-  ReconnectStarted:TDateTime;
+  ReconnectStarted:QWord;
   msbetween: Int64;
 begin
   ReconnectTimerRunning:=false;
-  ReconnectStarted:=now;
+  ReconnectStarted:=GetTickCount64;
   while FEnd.ResetEvent=false do ;
   while not Terminated do begin
     while FMessageQueue.PeekMessage(msg,0,100,true) and not Terminated do begin
@@ -308,7 +326,7 @@ begin
              else
                if(FAutoReconnect=1) then begin
                   if ReconnectTimerRunning=false then
-                    ReconnectStarted:=Now;
+                    ReconnectStarted:=GetTickCount64;
                   ReconnectTimerRunning:=true;
                end;
            end;
@@ -316,7 +334,7 @@ begin
         1: begin
           if FActive then begin
             if ReconnectTimerRunning=false then
-              ReconnectStarted:=Now;
+              ReconnectStarted:=GetTickCount64;
             ReconnectTimerRunning:=true;
           end;
         end;
@@ -338,16 +356,16 @@ begin
         FCheckSocket(Ok);
       if not ok then begin
         if ReconnectTimerRunning=false then
-          ReconnectStarted:=Now;
+          ReconnectStarted:=GetTickCount64;
         ReconnectTimerRunning:=true;
       end;
     end;
 
 
-    msbetween:=MilliSecondsBetween(now,ReconnectStarted);
+    msbetween:=(GetTickCount64 - ReconnectStarted);
     if (FAutoReconnect=1) and (ReconnectTimerRunning)
        and (msbetween>=ReconnectInterval) and not Terminated then begin
-      ReconnectStarted:=Now;
+      ReconnectStarted:=GetTickCount64;
       Ok:=false;
       if Assigned(FReconnectSocket) then
         FReconnectSocket(Ok);
@@ -402,8 +420,21 @@ end;
 
 procedure TConnectThread.WaitEnd;
 begin
-  while not (FEnd.WaitFor(5)=wrSignaled) do
-    CheckSynchronize(5);
+  //FEnd so' e' sinalizado no fim do Execute - e a RTL nao chama Execute quando
+  //a thread foi criada suspensa e ja' esta terminada na hora em que enfim e'
+  //escalonada (ver "if not(LThread.FTerminated)" em rtl/unix/tthread.inc).
+  //Destruir a porta logo depois de cria-la caia exatamente nisso: o evento
+  //nunca vinha e este laco nao terminava mais. TThread.WaitFor espera a thread
+  //acabar de verdade, tenha o Execute rodado ou nao, e ja' faz por dentro o
+  //CheckSynchronize que era feito aqui a mao.
+  //FEnd is only signaled at the end of Execute - and the RTL does not call
+  //Execute when the thread was created suspended and is already terminated by
+  //the time it finally gets scheduled (see "if not(LThread.FTerminated)" in
+  //rtl/unix/tthread.inc). Destroying the port right after creating it fell
+  //exactly into that: the event never came and this loop never ended.
+  //TThread.WaitFor waits for the thread to actually finish, whether Execute ran
+  //or not, and already does the CheckSynchronize that was done here by hand.
+  WaitFor;
 end;
 
 procedure TConnectThread.StopAutoReconnect;
@@ -417,6 +448,7 @@ end;
 constructor TTCP_UDPPort.Create(AOwner:TComponent);
 begin
   inherited Create(AOwner);
+  fPortIDCS:=syncobjs.TCriticalSection.Create;
   FPortNumber:=102;
   FTimeout:=1000;
   {$IF defined(WIN32) or defined(WIN64)}
@@ -441,10 +473,25 @@ begin
   FConnectThread.Terminate;
   FConnectThread.WaitEnd;
   FreeAndNil(FConnectThread);
+  FreeAndNil(fPortIDCS);
   inherited Destroy;
 end;
 
-function TTCP_UDPPort.ReallyActive: Boolean;
+function TTCP_UDPPort.WaitForData(TimeoutMs:LongInt):Boolean;
+var
+  s:Tsocket;
+begin
+  s := FSocket;
+  //no socket yet/anymore: let the regular read report the failure properly.
+  if {$IFDEF WINDOWS}s=INVALID_SOCKET{$ELSE}s<0{$ENDIF} then begin
+    Result := true;
+    exit;
+  end;
+  //<0 (poll failure) also returns true for the same reason: the read will say what is wrong.
+  Result := socket_wait_readable(s, TimeoutMs)<>0;
+end;
+
+function TTCP_UDPPort.LocalReallyActive: Boolean;
 var
   x:Tsocket;
 begin
@@ -463,11 +510,13 @@ begin
   {$ELSE}
   Result:=x<>INVALID_SOCKET;
   {$ENDIF}
+  //redundancy standby: the socket is closed by the connection thread, maybe not yet
+  Result:=Result and not RedundancyStandby;
 end;
 
 procedure TTCP_UDPPort.RenewHandle;
 begin
-  if ReallyActive then begin
+  if LocalReallyActive then begin
     FConnectThread.Disconnect;
     FConnectThread.Connect;
   end;
@@ -475,10 +524,15 @@ end;
 
 function TTCP_UDPPort.getPortId: TPortUniqueID;
 begin
-  {$IFNDEF CPUARM}
-  { TODO : ARMHF this not works }
-  InterlockedExchange64(Result, fPortID);
-  {$ENDIF}
+  //the 64 bit interlocked functions are not available on every target
+  //(the RTL declares them only under {$ifdef cpu64}), so the port id is
+  //serialized by a lock on all platforms.
+  fPortIDCS.Enter;
+  try
+    Result:=fPortID;
+  finally
+    fPortIDCS.Leave;
+  end;
 end;
 
 class function TTCP_UDPPort.ValidIPv4(aIPv4: String): Boolean;
@@ -506,15 +560,24 @@ begin
   Result:=true;
 end;
 
+function TTCP_UDPPort.LogDescription:String;
+begin
+  if FPortType=ptUDP then
+    Result := Format('%s:%d UDP', [FHostName, FPortNumber])
+  else
+    Result := Format('%s:%d TCP', [FHostName, FPortNumber]);
+end;
+
 procedure TTCP_UDPPort.reconnectSocket(var Ok: Boolean);
 begin
+  LogConnection(llInfo, 'reconnecting');
   CloseMySocket(Ok);
   connectSocket(Ok);
 end;
 
 procedure TTCP_UDPPort.CheckSocket(var Ok:Boolean);
 begin
-  Ok:=ReallyActive;
+  Ok:=LocalReallyActive;
 end;
 
 procedure TTCP_UDPPort.SetHostname(target:Ansistring);
@@ -549,6 +612,12 @@ begin
     raise Exception.Create(SportNumberRangeError);
 
   RecalcPortID;
+end;
+
+procedure TTCP_UDPPort.SetRWTimeout(AValue: LongInt);
+begin
+  if PRWTimeout=AValue then Exit;
+  PRWTimeout:=AValue;
 end;
 
 procedure TTCP_UDPPort.SetTimeout(t:LongInt);
@@ -620,10 +689,12 @@ begin
 
   PWord(@abytes[4])^:=FPortNumber;
 
-  {$IFNDEF CPUARM}
-  { TODO : ARMHF this not works }
-  InterlockedExchange64(fPortID, aID);
-  {$ENDIF}
+  fPortIDCS.Enter;
+  try
+    fPortID:=aID;
+  finally
+    fPortIDCS.Leave;
+  end;
 end;
 
 procedure TTCP_UDPPort.setEnableAutoReconnect(v:Boolean);
@@ -725,13 +796,16 @@ end;
 
 procedure TTCP_UDPPort.NeedSleepBetweenRW;
 begin
-  if FDelayBetweenCmds>0 then
-    Sleep(FDelayBetweenCmds);
+  if (FDelayBetweenCmds>0) or (PRWTimeout>0)  then
+    Sleep(max(FDelayBetweenCmds, PRWTimeout));
 end;
 
 procedure TTCP_UDPPort.PortStart(var Ok:Boolean);
 begin
-  if ([csDesigning]*ComponentState=[]) or FExclusiveDevice then
+  //at design time only an exclusive device is left closed (see TCommPortDriver.SetActive,
+  //which never gets here for it): a network port may connect inside the IDE, which is what
+  //lets the Tag Builders read the PLC.
+  if ([csDesigning]*ComponentState=[]) or (not FExclusiveDevice) then
     FConnectThread.Connect;
   Ok:=true;
 end;
@@ -757,6 +831,7 @@ begin
 
   closed:=false;
   if {$IFDEF WINDOWS}ASocket<>INVALID_SOCKET{$ELSE}ASocket>=0{$ENDIF} then begin
+    LogConnection(llDebug, 'closing the socket');
     SetLength(buffer,5);
     {$IF defined(FPC) AND (defined(UNIX) or defined(WINCE))}
     fpshutdown(ASocket,SHUT_WR);
@@ -781,7 +856,11 @@ end;
 
 procedure TTCP_UDPPort.PortStop(var Ok:Boolean);
 begin
-  if (([csDesigning,csDestroying]*ComponentState=[]) or FExclusiveDevice) and Assigned(FConnectThread) then
+  //a destroyed port closes its socket on its own; the other ones, at design time too (a
+  //non-exclusive port may be connected there, see PortStart), ask the connection thread to
+  if (not (csDestroying in ComponentState)) and
+     (([csDesigning]*ComponentState=[]) or (not FExclusiveDevice)) and
+     Assigned(FConnectThread) then
     FConnectThread.Disconnect;
   Ok:=true;
 end;
@@ -879,6 +958,11 @@ begin
       RefreshLastOSError;
       exit;
     end;
+    {$IFDEF UNIX}
+    //a child process (e.g. a session started by this program) must not keep
+    //the device connection open after this process closes it or dies
+    fpfcntl(ASocket, F_SETFD, 1 {FD_CLOEXEC, not declared by the Linux RTL});
+    {$ENDIF}
     {$ELSE}
     //WINDOWS
     ASocket :=   Socket(PF_INET, sockType, sockProto);
@@ -887,6 +971,8 @@ begin
       RefreshLastOSError;
       exit;
     end;
+    //a child process must not keep the device connection open
+    SetHandleInformation(THandle(ASocket), HANDLE_FLAG_INHERIT, 0);
     {$IFEND}
     MustCloseSocket:=true;
 
@@ -900,7 +986,16 @@ begin
     //AREN'T SUPPORTED BY SOME OSes LIKE WINDOWS CE
     //##########################################################################
     flag:=1;
-    bufsize := 1024*16;
+    //2026-08-12 Fabio Luis Girardi <fabio@pascalscada.com>
+    //256KB: big enough that the advertised TCP receive window can hold a large
+    //single-burst response (e.g. S7CommPlus EXPLORE of the OMS TypeInfo container,
+    //which can be tens of KB) without the window ever being the limiting factor.
+    //Some PLC firmware aborts a large response outright if it doesn't fit within
+    //the client's currently advertised window rather than blocking on flow control -
+    //confirmed against real S7-1500 hardware, where a 16KB window (the old default,
+    //fine for classic S7's small PDUs) caused a large S7CommPlus Explore response to
+    //be aborted by the PLC (diagnostic fragment + RST) while a >64KB window did not.
+    bufsize := 1024*256;
     //UNIX AND WINDOWS CE
     {$IF defined(FPC) AND (defined(UNIX) or defined(WINCE))}
     fpsetsockopt(ASocket, SOL_SOCKET,  SO_RCVBUF,    @bufsize,  sizeof(LongInt));
@@ -954,6 +1049,7 @@ begin
     {$ELSE}
     InterLockedExchange(FSocket,ASocket);
     {$ENDIF}
+    LogConnection(llInfo, 'connected');
     DoPortOpened(Self);
   finally
     if not Ok then begin

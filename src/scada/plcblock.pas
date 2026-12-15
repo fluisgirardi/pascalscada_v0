@@ -61,7 +61,7 @@ type
     //: @seealso(TPLCTag.IsMyCallBack)
     function IsMyCallBack(Cback: TTagCommandCallBack): Boolean; override;
     //: @seealso(TPLCTag.TagCommandCallBack)
-    procedure TagCommandCallBack(const ReqID:LongWord; Values:TArrayOfDouble; ValuesTimeStamp:TDateTime; TagCommand:TTagCommand; LastResult:TProtocolIOResult; Offset:LongInt); override;
+    procedure TagCommandCallBack(const ReqID:LongWord; Values:TArrayOfDouble; ValuesTimeStamp:QWord; TagCommand:TTagCommand; LastResult:TProtocolIOResult; Offset:LongInt); override;
   public
     //: @exclude
     constructor Create(AOwner:TComponent); override;
@@ -146,6 +146,8 @@ type
     property SyncWrites;
     //: @seealso(TPLCTag.TagType)
     property TagType;
+    //: @seealso(TTag.CSVVariableName)
+    property CSVVariableName;
     //: @seealso(TPLCTag.SwapBytes)
     property SwapBytes;
     //: @seealso(TPLCTag.SwapWords)
@@ -185,16 +187,16 @@ begin
 end;
 
 procedure TPLCBlock.TagCommandCallBack(const ReqID: LongWord;
-  Values: TArrayOfDouble; ValuesTimeStamp: TDateTime; TagCommand: TTagCommand;
+  Values: TArrayOfDouble; ValuesTimeStamp: QWord; TagCommand: TTagCommand;
   LastResult: TProtocolIOResult; Offset: LongInt);
 var
   c:LongInt;
   notify:Boolean;
   TagValues:TArrayOfDouble;
-  PreviousTimestamp:TDateTime;
+  PreviousTimestamp:QWord;
 begin
   if (csDestroying in ComponentState) then exit;
-  PreviousTimestamp:=PValueTimeStamp;
+  PreviousTimestamp:=PClockMonotonicTimeStamp;
   try
     inherited TagCommandCallBack(ReqID, Values, ValuesTimeStamp, TagCommand, LastResult, Offset);
     TagValues:=PLCValuesToTagValues(Values, Offset);
@@ -202,11 +204,14 @@ begin
     case TagCommand of
       tcScanRead, tcRead, tcInternalUpdate, tcSingleScanRead:
       begin
-        PValueTimeStamp := ValuesTimeStamp;
+        PClockMonotonicTimeStamp := ValuesTimeStamp;
         if LastResult in [ioOk, ioNullDriver] then begin
           for c := low(TagValues) to High(TagValues) do begin
             if (c+Offset<Length(PValues)) then begin
-              notify := notify or (PValues[c+Offset]<>TagValues[c]) or (IsNan(TagValues[c]) and (not IsNaN(PValues[c+Offset])));
+              //NaN<>NaN e' sempre verdadeiro, ver TPLCStructItem.GetValueRaw.
+              //NaN<>NaN is always true, see TPLCStructItem.GetValueRaw.
+              notify := notify or (IsNan(TagValues[c])<>IsNan(PValues[c+Offset])) or
+                        ((not IsNan(TagValues[c])) and (PValues[c+Offset]<>TagValues[c]));
               PValues[c+Offset]:=TagValues[c]
             end else begin
               {$IFNDEF WINDOWS}
@@ -227,7 +232,7 @@ begin
       end;
       tcScanWrite,tcWrite:
       begin
-        PValueTimeStamp := ValuesTimeStamp;
+        PClockMonotonicTimeStamp := ValuesTimeStamp;
         if LastResult in [ioOk, ioNullDriver] then begin
           if LastResult=ioOk then begin
             IncCommWriteOK(1);
@@ -259,7 +264,7 @@ begin
       NotifyChange;
     end;
 
-    if (TagCommand in [tcRead, tcScanRead, tcSingleScanRead]) and (LastResult=ioOk) and (PreviousTimestamp<>PValueTimeStamp) then
+    if (TagCommand in [tcRead, tcScanRead, tcSingleScanRead]) and (LastResult=ioOk) and (PreviousTimestamp<>PClockMonotonicTimeStamp) then
       NotifyUpdate;
 
   finally
