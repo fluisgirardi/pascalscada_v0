@@ -31,7 +31,7 @@
     <Description Value="PascalSCADA main components"/>
     <License Value="LGPL v2.1 with linking exception"/>
     <Version Minor="8" Release="1"/>
-    <Files Count="127">
+    <Files Count="128">
       <Item1>
         <Filename Value="src\scada\MelsecDriver.pas"/>
         <UnitName Value="MelsecDriver"/>
@@ -540,6 +540,10 @@
         <Filename Value="src\scada\redundancynet.pas"/>
         <UnitName Value="redundancynet"/>
       </Item127>
+      <Item128>
+        <Filename Value="src\scada\s7plusharpoplcsim.pas"/>
+        <UnitName Value="S7PlusHarpoPlcSim"/>
+      </Item128>
     </Files>
     <CompatibilityMode Value="True"/>
     <RequiredPkgs Count="3">

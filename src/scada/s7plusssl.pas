@@ -168,6 +168,21 @@ type
   TFn_RAND_bytes = function(buf:PByte; num_:cint):cint; cdecl;
   TFn_HMAC = function(evp_md:Pointer; const key:Pointer; key_len:cint; const d:PByte; n:csize_t;
                        md:PByte; md_len:pcuint):PByte; cdecl;
+  //-- libcrypto - elliptic curves (NIST P-256), for the PLCSIM SessionKey seed (ECIES) of
+  //-- S7PlusHarpoPlcSim. See S7PlusP256Multiply below.
+  TFn_EC_GROUP_new_by_curve_name = function(nid:cint):Pointer; cdecl;
+  TFn_EC_GROUP_free = procedure(group:Pointer); cdecl;
+  TFn_EC_POINT_new = function(group:Pointer):Pointer; cdecl;
+  TFn_EC_POINT_free = procedure(point:Pointer); cdecl;
+  TFn_EC_POINT_affine = function(group, point, x, y, ctx:Pointer):cint; cdecl;
+  TFn_EC_POINT_mul = function(group, r, n, q, m, ctx:Pointer):cint; cdecl;
+  TFn_EC_POINT_is_on_curve = function(group, point, ctx:Pointer):cint; cdecl;
+  TFn_BN_bin2bn = function(const s:PByte; len:cint; ret:Pointer):Pointer; cdecl;
+  TFn_BN_bn2binpad = function(a:Pointer; to_:PByte; tolen:cint):cint; cdecl;
+  TFn_BN_new = function:Pointer; cdecl;
+  TFn_BN_free = procedure(a:Pointer); cdecl;
+  TFn_BN_CTX_new = function:Pointer; cdecl;
+  TFn_BN_CTX_free = procedure(ctx:Pointer); cdecl;
 
 var
   //-- libssl
@@ -238,6 +253,21 @@ var
   EVP_CIPHER_CTX_set_padding:TFn_EVP_CIPHER_CTX_set_padding;
   RAND_bytes:TFn_RAND_bytes;
   HMAC_:TFn_HMAC;
+  //(optional: a libcrypto built without EC leaves them nil and only S7PlusP256Multiply fails)
+  EC_GROUP_new_by_curve_name:TFn_EC_GROUP_new_by_curve_name;
+  EC_GROUP_free:TFn_EC_GROUP_free;
+  EC_POINT_new:TFn_EC_POINT_new;
+  EC_POINT_free:TFn_EC_POINT_free;
+  EC_POINT_set_affine_coordinates:TFn_EC_POINT_affine;
+  EC_POINT_get_affine_coordinates:TFn_EC_POINT_affine;
+  EC_POINT_mul:TFn_EC_POINT_mul;
+  EC_POINT_is_on_curve:TFn_EC_POINT_is_on_curve;
+  BN_bin2bn:TFn_BN_bin2bn;
+  BN_bn2binpad:TFn_BN_bn2binpad;
+  BN_new:TFn_BN_new;
+  BN_free:TFn_BN_free;
+  BN_CTX_new:TFn_BN_CTX_new;
+  BN_CTX_free:TFn_BN_CTX_free;
 
 //: BIO_ctrl_pending() macro equivalent: how many bytes are buffered and ready to read.
 function S7PlusBIOCtrlPending(b:PBIO):clong;
@@ -286,6 +316,11 @@ function S7PlusAES128ECBEncrypt(const Key, Plaintext:TBytes):TBytes;
 function S7PlusRandomBytes(Count:Integer):TBytes;
 //: HMAC-SHA256(Key, Data) - 32 bytes. Empty result on any failure/unloaded lib.
 function S7PlusHMACSHA256(const Key, Data:TBytes):TBytes;
+//: Scalar*Point on NIST P-256 (secp256r1). Scalar: 32 bytes big-endian. PointXY: 64 bytes,
+//: big-endian x||y, or empty for the curve's base point G. Returns the product as 64 bytes
+//: x||y. Raises an Exception when OpenSSL (or its EC support) is not loaded, the point is
+//: not on the curve or the product is the point at infinity.
+function S7PlusP256Multiply(const Scalar, PointXY:TBytes):TBytes;
 
 implementation
 
@@ -421,6 +456,20 @@ begin
   EVP_CIPHER_CTX_set_padding := TFn_EVP_CIPHER_CTX_set_padding(Bind(CryptoLib, 'EVP_CIPHER_CTX_set_padding', Missing));
   RAND_bytes := TFn_RAND_bytes(Bind(CryptoLib, 'RAND_bytes', Missing));
   HMAC_ := TFn_HMAC(Bind(CryptoLib, 'HMAC', Missing));
+  EC_GROUP_new_by_curve_name := TFn_EC_GROUP_new_by_curve_name(GetProcedureAddress(CryptoLib, 'EC_GROUP_new_by_curve_name'));
+  EC_GROUP_free := TFn_EC_GROUP_free(GetProcedureAddress(CryptoLib, 'EC_GROUP_free'));
+  EC_POINT_new := TFn_EC_POINT_new(GetProcedureAddress(CryptoLib, 'EC_POINT_new'));
+  EC_POINT_free := TFn_EC_POINT_free(GetProcedureAddress(CryptoLib, 'EC_POINT_free'));
+  EC_POINT_set_affine_coordinates := TFn_EC_POINT_affine(GetProcedureAddress(CryptoLib, 'EC_POINT_set_affine_coordinates'));
+  EC_POINT_get_affine_coordinates := TFn_EC_POINT_affine(GetProcedureAddress(CryptoLib, 'EC_POINT_get_affine_coordinates'));
+  EC_POINT_mul := TFn_EC_POINT_mul(GetProcedureAddress(CryptoLib, 'EC_POINT_mul'));
+  EC_POINT_is_on_curve := TFn_EC_POINT_is_on_curve(GetProcedureAddress(CryptoLib, 'EC_POINT_is_on_curve'));
+  BN_bin2bn := TFn_BN_bin2bn(GetProcedureAddress(CryptoLib, 'BN_bin2bn'));
+  BN_bn2binpad := TFn_BN_bn2binpad(GetProcedureAddress(CryptoLib, 'BN_bn2binpad'));
+  BN_new := TFn_BN_new(GetProcedureAddress(CryptoLib, 'BN_new'));
+  BN_free := TFn_BN_free(GetProcedureAddress(CryptoLib, 'BN_free'));
+  BN_CTX_new := TFn_BN_CTX_new(GetProcedureAddress(CryptoLib, 'BN_CTX_new'));
+  BN_CTX_free := TFn_BN_CTX_free(GetProcedureAddress(CryptoLib, 'BN_CTX_free'));
 
   if Missing<>'' then begin
     LoadError := 'Simbolo OpenSSL nao encontrado: '+Missing+'.';
@@ -829,6 +878,69 @@ begin
   if HMAC_(EVP_sha256(), KeyPtr, Length(Key), PByte(DataPtr), Length(Data), @Result[0], @MdLen)=nil then begin
     SetLength(Result, 0);
     exit;
+  end;
+end;
+
+function S7PlusP256Multiply(const Scalar, PointXY:TBytes):TBytes;
+const
+  NID_X9_62_prime256v1 = 415;
+var
+  Group, Point, Product, Ctx, K, X, Y:Pointer;
+begin
+  SetLength(Result, 0);
+  if not S7PlusSSLLoaded then
+    raise Exception.Create('P-256: OpenSSL nao carregado');
+  if not (Assigned(EC_GROUP_new_by_curve_name) and Assigned(EC_GROUP_free) and Assigned(EC_POINT_new) and
+          Assigned(EC_POINT_free) and Assigned(EC_POINT_set_affine_coordinates) and
+          Assigned(EC_POINT_get_affine_coordinates) and Assigned(EC_POINT_mul) and
+          Assigned(EC_POINT_is_on_curve) and Assigned(BN_bin2bn) and Assigned(BN_bn2binpad) and
+          Assigned(BN_new) and Assigned(BN_free) and Assigned(BN_CTX_new) and Assigned(BN_CTX_free)) then
+    raise Exception.Create('P-256: esta libcrypto nao tem as funcoes EC (OpenSSL 1.1.1 ou mais novo)');
+  if Length(Scalar)<>32 then
+    raise Exception.CreateFmt('P-256: o escalar deve ter 32 bytes, tem %d', [Length(Scalar)]);
+  if (Length(PointXY)<>0) and (Length(PointXY)<>64) then
+    raise Exception.CreateFmt('P-256: o ponto deve ter 64 bytes (x||y), tem %d', [Length(PointXY)]);
+
+  Group := nil; Point := nil; Product := nil; Ctx := nil; K := nil; X := nil; Y := nil;
+  try
+    Group := EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1);
+    Ctx := BN_CTX_new();
+    Product := EC_POINT_new(Group);
+    K := BN_bin2bn(@Scalar[0], 32, nil);
+    if (Group=nil) or (Ctx=nil) or (Product=nil) or (K=nil) then
+      raise Exception.Create('P-256: falha ao alocar');
+    if Length(PointXY)=64 then begin
+      Point := EC_POINT_new(Group);
+      X := BN_bin2bn(@PointXY[0], 32, nil);
+      Y := BN_bin2bn(@PointXY[32], 32, nil);
+      if (Point=nil) or (X=nil) or (Y=nil) then
+        raise Exception.Create('P-256: falha ao alocar');
+      if (EC_POINT_set_affine_coordinates(Group, Point, X, Y, Ctx)<>1) or
+         (EC_POINT_is_on_curve(Group, Point, Ctx)<>1) then
+        raise Exception.Create('P-256: o ponto nao esta na curva');
+      if EC_POINT_mul(Group, Product, nil, Point, K, Ctx)<>1 then
+        raise Exception.Create('P-256: falha na multiplicacao');
+    end else begin
+      if EC_POINT_mul(Group, Product, K, nil, nil, Ctx)<>1 then
+        raise Exception.Create('P-256: falha na multiplicacao');
+      X := BN_new();
+      Y := BN_new();
+    end;
+    if (X=nil) or (Y=nil) then
+      raise Exception.Create('P-256: falha ao alocar');
+    if EC_POINT_get_affine_coordinates(Group, Product, X, Y, Ctx)<>1 then
+      raise Exception.Create('P-256: o produto e o ponto no infinito');
+    SetLength(Result, 64);
+    if (BN_bn2binpad(X, @Result[0], 32)<>32) or (BN_bn2binpad(Y, @Result[32], 32)<>32) then
+      raise Exception.Create('P-256: falha ao exportar o ponto');
+  finally
+    if X<>nil then BN_free(X);
+    if Y<>nil then BN_free(Y);
+    if K<>nil then BN_free(K);
+    if Point<>nil then EC_POINT_free(Point);
+    if Product<>nil then EC_POINT_free(Product);
+    if Ctx<>nil then BN_CTX_free(Ctx);
+    if Group<>nil then EC_GROUP_free(Group);
   end;
 end;
 

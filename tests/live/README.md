@@ -29,6 +29,7 @@ S7PLUS_HOST=192.168.56.2 S7PLUS_USER=User S7PLUS_PASSWORD=... \
 | `S7PLUS_PORT` | porta / port (102) |
 | `S7PLUS_USER`, `S7PLUS_PASSWORD` | legitimação, se o PLC pedir / login, if the PLC asks for one (nunca no repositório / never in the repository) |
 | `S7PLUS_DEBUG` | `1`: mostra as mensagens do driver e o início de cada teste / shows the driver messages and the start of each test |
+| `S7PLUS_TLS` | `0`: conecta sem TLS (padrão: com TLS) / connects without TLS (default: with TLS) |
 
 `--suite=TTestLiveTags` roda só um grupo; `--suite=TTestLiveTags.TheSameOnChange` só um teste.
 

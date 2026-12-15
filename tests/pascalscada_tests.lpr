@@ -34,6 +34,7 @@ uses
   ut.s7plusalarms, ut.s7plusalarmtracker,
   ut.s7pluscertificate,
   ut.s7plusclientcert,
+  ut.s7plusharpoplcsim,
   ut.s7plustypeinfo,
   ut.s7family,
   ut.protocoldriver,

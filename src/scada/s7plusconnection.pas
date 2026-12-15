@@ -35,7 +35,7 @@ interface
 uses
   Classes, SysUtils, Types, ctypes, CommPort, CommTypes, S7PlusTypes, S7PlusVLQ, S7PlusCodec, S7PlusSSL,
   S7PlusTypeInfo, S7PlusAlarms, S7PlusHarpoKeys, S7PlusHarpoLegacyAuth, S7PlusHarpoBlobMeta,
-  S7PlusHarpoLegitimate, S7PlusCertificate, S7PlusReturnValue;
+  S7PlusHarpoLegitimate, S7PlusHarpoPlcSim, S7PlusHarpoAuth, S7PlusCertificate, S7PlusReturnValue;
 
 const
   //: Default of TS7PlusConnection.MaxItemsPerRequest: the largest number of items a PLC took in
@@ -350,6 +350,10 @@ type
     //: calling EncodeObjectQualifier directly, so V1-only PLCs get the right wire shape
     //: everywhere, not just in the hand-ported GetVarSubstreamedRaw/SessionActivate calls.
     function CurrentObjectQualifier:TBytes;
+    //: A V1 SessionKey session (no TLS) with a PLCSIM (key family 03): its replies carry the
+    //: IntegrityId AFTER the body, its requests use the V2 ObjectQualifier, it gets no session
+    //: activation and no SessionKey renewal (gijzelaerr/s7commplus, PLCSIM Advanced).
+    function PlcSimSessionKey:Boolean;
     function BuildAreaPayload(AccessArea, AccessSubArea:Cardinal; Start:Integer; const WriteData:TBytes; IsWrite:Boolean; SizeIfRead:Integer):TBytes;
     function BuildSymbolicPayload(AccessArea:Cardinal; const Lids:TS7PlusLIDArray; const WriteData:TBytes; IsWrite:Boolean; SymbolCrc:Cardinal; WriteSoftDataType:Byte=0):TBytes;
     function ParseSingleReadResponse(const Response:TBytes; out Data:TBytes):Boolean;
@@ -583,6 +587,8 @@ type
     //: Same as above, also reporting the items the PLC flagged with an error status (no value).
     function ParseNotification(const Frame:TBytes; out CreditTick:Byte; out Values:TS7PlusNotificationValueArray;
                                out Errors:TS7PlusNotificationErrorArray):Boolean; overload;
+    //: One fragment of a V3 message without its [$20][32-byte HMAC] prefix (other versions as they are).
+    class function StripV3FragmentHash(Version:Byte; const Fragment:TBytes):TBytes;
     //: V3 frames carry a [hashLen byte][hashLen-byte HMAC] prefix before the actual body.
     //: Returns Body without it (unchanged for other versions, or when Body already starts at
     //: a Notification opcode). SendRequest strips the same prefix from ordinary responses.
@@ -717,6 +723,14 @@ function S7PlusHexStr(const B:TBytes):String;
 //: #186). See S7PlusSessionKeyRenewIntervalMs and TS7PlusConnection.RenewSessionKey.
 function S7PlusFamilyRenewsSessionKey(Family:TS7PlusHarpoKeyFamily):Boolean;
 
+//: The ServerSessionVersion a PLCSIM (key family 03) SetupSession echoes: the device string
+//: (element 319, the "PAOM string") emptied, as TIA Portal does, and elements 315-318 rewritten
+//: to the real S7-1500 values - PLCSIM Advanced refuses the later password legitimation when
+//: the echo carries its own (gijzelaerr/s7commplus _patch_plcsim_server_session_version). The
+//: struct is walked at element boundaries; from the first element whose size is unknown on,
+//: the bytes are copied as they are.
+function S7PlusPlcSimServerSessionVersion(const Raw:TBytes):TBytes;
+
 implementation
 
 function S7PlusFamilyRenewsSessionKey(Family:TS7PlusHarpoKeyFamily):Boolean;
@@ -770,6 +784,62 @@ begin
   if Len>0 then
     Move(A[Start], Result[0], Len);
 end;
+
+function S7PlusPlcSimServerSessionVersion(const Raw:TBytes):TBytes;
+var
+  Offset, ValueStart, ElemEnd, Cursor, c:Integer;
+  Key, Len_:Cardinal;
+  Flags, DataType:Byte;
+  Replacement:TBytes;
+  Known:Boolean;
+begin
+  Result := Raw;
+  if (Length(Raw)<6) or (Raw[1]<>S7PlusType_STRUCT) then exit;
+  SetLength(Result, 0);
+  Cursor := 0;
+  Offset := 6; //flags + datatype + 4-byte struct id
+  try
+    while Offset<Length(Raw) do begin
+      Key := DecodeUInt32VLQ(Raw, Offset, c);
+      Inc(Offset, c);
+      if Key=0 then break; //terminator
+      if Offset+2>Length(Raw) then break;
+      Flags := Raw[Offset];
+      DataType := Raw[Offset+1];
+      ValueStart := Offset+2;
+      if (Flags and $10)<>0 then break; //an array: size not walked
+      if DataType=S7PlusType_UDINT then begin
+        DecodeUInt32VLQ(Raw, ValueStart, c);
+        ElemEnd := ValueStart+c;
+      end else if DataType in [S7PlusType_WSTRING, S7PlusType_BLOB] then begin
+        Len_ := DecodeUInt32VLQ(Raw, ValueStart, c);
+        ElemEnd := ValueStart+c+Integer(Len_);
+        if ElemEnd>Length(Raw) then break;
+      end else
+        break;
+      Known := true;
+      case Key of
+        315, 316: Replacement := TBytes.Create($84, $00);
+        317, 318: Replacement := TBytes.Create($84, $81, $82, $40);
+        319: if DataType=S7PlusType_WSTRING then Replacement := TBytes.Create($00) //length 0
+             else Known := false;
+      else
+        Known := false;
+      end;
+      if Known then begin
+        //only the value changes: key, flags and datatype stay
+        Result := BytesConcat(Result, BytesCopy(Raw, Cursor, ValueStart-Cursor));
+        Result := BytesConcat(Result, Replacement);
+        Cursor := ElemEnd;
+      end;
+      Offset := ElemEnd;
+    end;
+  except
+    //a damaged value: copy the rest as it is
+  end;
+  Result := BytesConcat(Result, BytesCopy(Raw, Cursor, Length(Raw)-Cursor));
+end;
+
 
 //: Scalar response trailer used by some S7-1200 firmware for single-byte reads: 00 04 00 00 00 00.
 const
@@ -1300,6 +1370,7 @@ const
 var
   FragLen:Integer;
   Fragments:Integer;
+  FragVersion:Byte;
 begin
   Result := false;
   SetLength(Data, 0);
@@ -1324,6 +1395,7 @@ begin
     //data to the accumulated payload regardless of the version byte. Special-casing an
     //unexpected version as an unsolicited notification to discard was found to
     //corrupt/truncate the reassembled payload - do not reintroduce that.
+    FragVersion := FRecvBuf[1];
     FragLen := (FRecvBuf[2] shl 8) or FRecvBuf[3];
     FRecvBuf := BytesCopy(FRecvBuf, 4, Length(FRecvBuf)-4);
     Debug(Format('ReassembledRecv: cabecalho de fragmento: fragLen=%d (buffer apos remover cabecalho=%d bytes)',[FragLen, Length(FRecvBuf)]));
@@ -1334,7 +1406,8 @@ begin
       Debug('ReassembledRecv: falha ao ler corpo do fragmento');
       exit;
     end;
-    Data := BytesConcat(Data, BytesCopy(FRecvBuf, 0, FragLen));
+    //each fragment of a V3 (SessionKey) message carries its own [$20][HMAC] prefix
+    Data := BytesConcat(Data, StripV3FragmentHash(FragVersion, BytesCopy(FRecvBuf, 0, FragLen)));
     FRecvBuf := BytesCopy(FRecvBuf, FragLen, Length(FRecvBuf)-FragLen);
     Debug(Format('ReassembledRecv: fragmento %d consumido (%d bytes), total acumulado=%d, sobra no buffer=%d',
                  [Fragments+1, FragLen, Length(Data), Length(FRecvBuf)]));
@@ -1531,11 +1604,9 @@ end;
 //: the client/symmetric key), just reinterpreted big-endian. Confirmed identical across
 //: 4 independent real sessions except for the client/symmetric key id (expected - a fresh
 //: session key is generated every connection) and the blob itself.
-function BuildAttr1830Value(const LegitBlob:TBytes; ServerKeyId:QWord; PublicKeyFlags:Cardinal):TBytes;
-var
-  ClientKeyId:QWord;
+function BuildAttr1830Value(const LegitBlob:TBytes; ServerKeyId:QWord; PublicKeyFlags:Cardinal;
+                            ClientKeyId:QWord; ClientKeyFlags:Cardinal):TBytes;
 begin
-  ClientKeyId := QWordFromLEBytesReversed(LegitBlob, 16);
 
   Result := BytesOf([$00, S7PlusType_STRUCT]);
   Result := BytesConcat(Result, EncodeUInt32(1800));
@@ -1569,7 +1640,7 @@ begin
   Result := BytesConcat(Result, EncodeUInt64VLQ(ClientKeyId));
   Result := BytesConcat(Result, EncodeUInt32VLQ(1827));
   Result := BytesConcat(Result, BytesOf([$00, S7PlusType_UDINT]));
-  Result := BytesConcat(Result, EncodeUInt32VLQ(65537)); //fixed - identical in all 4 real sessions
+  Result := BytesConcat(Result, EncodeUInt32VLQ(ClientKeyFlags)); //65537 on the S7-1500 (all 4 real sessions)
   Result := BytesConcat(Result, EncodeUInt32VLQ(1828));
   Result := BytesConcat(Result, BytesOf([$00, S7PlusType_UDINT]));
   Result := BytesConcat(Result, EncodeUInt32VLQ(0));
@@ -1596,10 +1667,16 @@ var
   Family:TS7PlusHarpoKeyFamily;
   KeyId:String;
   ServerKeyId:QWord;
-  PublicKey, LegitBlob:TBytes;
+  PublicKey, LegitBlob, SessionVersionEcho:TBytes;
+  ClientKeyId:QWord;
+  ClientKeyFlags:Cardinal;
 begin
   Result := false;
   if Length(FServerSessionVersion)=0 then exit;
+  SetLength(FHarpoSessionKey, 0);
+  SetLength(FHarpoAuthPublicKey, 0);
+  ClientKeyId := 0;
+  ClientKeyFlags := 0;
 
   //Confirmed live against a real S7-1513 FW2.9.2 (.211, no TLS): even though
   //ServerSessionVersion is present (which python-snap7's own reference assumes means
@@ -1627,7 +1704,18 @@ begin
       ParseFingerprint(FServerFingerprint, Family, KeyId);
       ServerKeyId := StrToQWord('$'+KeyId);
       PublicKey := GetPublicKey(FServerFingerprint);
-      AuthenticateRealPlc(FServerChallenge, PublicKey, Family, LegitBlob, FHarpoSessionKey);
+      if Family=hkfPLCSIM then begin
+        //PLCSIM (key family 03): its own 216-byte blob (ECIES over P-256), and the
+        //symmetric key descriptor names the session key, with the family's flags
+        //(gijzelaerr/s7commplus _encode_security_key_struct)
+        AuthenticatePlcSim(FServerChallenge, PublicKey, LegitBlob, FHarpoSessionKey);
+        ClientKeyId := QWordFromLEBytesReversed(DeriveKeyId(FHarpoSessionKey), 0);
+        ClientKeyFlags := S7PlusHarpoBlobMeta.GetSymmetricKeyFlags(Family) or $10000;
+      end else begin
+        AuthenticateRealPlc(FServerChallenge, PublicKey, Family, LegitBlob, FHarpoSessionKey);
+        ClientKeyId := QWordFromLEBytesReversed(LegitBlob, 16);
+        ClientKeyFlags := 65537;
+      end;
       FHarpoAuthPublicKey := PublicKey;
       FHarpoAuthFamily := Family;
       Debug(Format('SetupSession: blob de legitimacao construido (fingerprint=%s, %d bytes)',
@@ -1636,6 +1724,8 @@ begin
       on E:Exception do begin
         Debug('SetupSession: falha ao construir blob de legitimacao: '+E.Message);
         NeedsLegitimation := false;
+        SetLength(FHarpoSessionKey, 0);
+        SetLength(FHarpoAuthPublicKey, 0);
       end;
     end;
   end;
@@ -1679,9 +1769,17 @@ begin
     case AttrIds[i] of
       S7PlusObjId_SessionSetupLegitimation:
         Payload := BytesConcat(Payload, BuildAttr1830Value(LegitBlob, ServerKeyId,
-                                           S7PlusHarpoBlobMeta.GetPublicKeyFlags(Family)));
-      S7PlusObjId_ServerSessionVersion:
-        Payload := BytesConcat(Payload, FServerSessionVersion); //echoed verbatim
+                                           S7PlusHarpoBlobMeta.GetPublicKeyFlags(Family),
+                                           ClientKeyId, ClientKeyFlags));
+      S7PlusObjId_ServerSessionVersion: begin
+        //echoed verbatim; a PLCSIM SessionKey session echoes it with the real-PLC 315-318
+        //values and no device string (S7PlusPlcSimServerSessionVersion)
+        if NeedsLegitimation and (Family=hkfPLCSIM) then
+          SessionVersionEcho := S7PlusPlcSimServerSessionVersion(FServerSessionVersion)
+        else
+          SessionVersionEcho := FServerSessionVersion;
+        Payload := BytesConcat(Payload, SessionVersionEcho);
+      end;
       299:
         Payload := BytesConcat(Payload, BytesConcat(BytesOf([$00, S7PlusType_UDINT]), EncodeUInt32VLQ(1)));
     end;
@@ -2065,7 +2163,7 @@ end;
 function TS7PlusConnection.PostAuthLegitimation(const Password:AnsiString):Boolean;
 var
   Payload, Resp, LegitChallenge, LegitBlob, Svs:TBytes;
-  Offset_, c:Integer;
+  Offset_, c, Tail:Integer;
   RetVal:QWord;
   Len_:Cardinal;
 begin
@@ -2076,11 +2174,21 @@ begin
   Payload := BytesConcat(Payload, BytesOf([$20, S7PlusType_UDINT]));
   Payload := BytesConcat(Payload, EncodeUInt32VLQ(1)); //field count
   Payload := BytesConcat(Payload, EncodeUInt32VLQ(S7PlusObjId_ServerSessionRequest));
-  Payload := BytesConcat(Payload, EncodeObjectQualifierV1(FSequenceNumber));
-  Payload := BytesConcat(Payload, EncodeUInt32VLQ(1)); //seq_field
-  Payload := BytesConcat(Payload, BytesOf([0,0,0])); //fill
+  if PlcSimSessionKey then begin
+    //PLCSIM: V2 qualifier, a 2-byte request field and a 4-byte fill (gijzelaerr/s7commplus
+    //_build_get_var_substreamed_payload)
+    Payload := BytesConcat(Payload, EncodeObjectQualifier);
+    Payload := BytesConcat(Payload, BytesOf([0,1])); //seq_field
+    Payload := BytesConcat(Payload, BytesOf([0,0,0,0])); //fill
+    Tail := 4;
+  end else begin
+    Payload := BytesConcat(Payload, EncodeObjectQualifierV1(FSequenceNumber));
+    Payload := BytesConcat(Payload, EncodeUInt32VLQ(1)); //seq_field
+    Payload := BytesConcat(Payload, BytesOf([0,0,0])); //fill
+    Tail := 3;
+  end;
 
-  if not SendRequest(S7PlusFunc_GetVarSubstreamed, Payload, Resp, 3) then begin
+  if not SendRequest(S7PlusFunc_GetVarSubstreamed, Payload, Resp, Tail) then begin
     Debug('PostAuthLegitimation: falha ao ler desafio (endereco 303)');
     exit;
   end;
@@ -2113,8 +2221,11 @@ begin
     exit;
   end;
   try
-    LegitBlob := SolveLegitimateChallengeRealPlc(LegitChallenge, FHarpoAuthPublicKey, FHarpoAuthFamily,
-                                                  FHarpoSessionKey, Password);
+    if FHarpoAuthFamily=hkfPLCSIM then
+      LegitBlob := SolveLegitimateChallengePlcSim(LegitChallenge, FHarpoAuthPublicKey, FHarpoSessionKey, Password)
+    else
+      LegitBlob := SolveLegitimateChallengeRealPlc(LegitChallenge, FHarpoAuthPublicKey, FHarpoAuthFamily,
+                                                    FHarpoSessionKey, Password);
   except
     on E:Exception do begin
       Debug('PostAuthLegitimation: falha ao resolver desafio: '+E.Message);
@@ -2125,15 +2236,27 @@ begin
   //Step 3: write the solved blob to address 1846 (S7PlusObjId_Legitimate).
   Svs := EncodeUInt32(FSessionId);
   Svs := BytesConcat(Svs, BytesOf([$20, S7PlusType_UDINT]));
-  Svs := BytesConcat(Svs, EncodeUInt32VLQ(1));
-  Svs := BytesConcat(Svs, EncodeUInt32VLQ(S7PlusObjId_Legitimate));
-  Svs := BytesConcat(Svs, EncodeObjectQualifierV1(FSequenceNumber));
-  Svs := BytesConcat(Svs, EncodeUInt32VLQ(1));
-  Svs := BytesConcat(Svs, EncodePValueBlob(LegitBlob));
-  Svs := BytesConcat(Svs, EncodeUInt32VLQ(FSequenceNumber));
-  Svs := BytesConcat(Svs, BytesOf([0,0,0]));
+  if PlcSimSessionKey then begin
+    //PLCSIM (HarpoS7's capture): no item number, key qualifier 1, the BLOB, a 4-byte fill
+    //(gijzelaerr/s7commplus _build_v1_legitimation_payload)
+    Svs := BytesConcat(Svs, BytesOf([$01]));
+    Svs := BytesConcat(Svs, EncodeUInt32VLQ(S7PlusObjId_Legitimate));
+    Svs := BytesConcat(Svs, EncodeObjectQualifierV1(1));
+    Svs := BytesConcat(Svs, EncodePValueBlob(LegitBlob));
+    Svs := BytesConcat(Svs, BytesOf([0,0,0,0]));
+    Tail := 4;
+  end else begin
+    Svs := BytesConcat(Svs, EncodeUInt32VLQ(1));
+    Svs := BytesConcat(Svs, EncodeUInt32VLQ(S7PlusObjId_Legitimate));
+    Svs := BytesConcat(Svs, EncodeObjectQualifierV1(FSequenceNumber));
+    Svs := BytesConcat(Svs, EncodeUInt32VLQ(1));
+    Svs := BytesConcat(Svs, EncodePValueBlob(LegitBlob));
+    Svs := BytesConcat(Svs, EncodeUInt32VLQ(FSequenceNumber));
+    Svs := BytesConcat(Svs, BytesOf([0,0,0]));
+    Tail := 3;
+  end;
 
-  if not SendRequest(S7PlusFunc_SetVarSubstreamed, Svs, Resp, 3) then begin
+  if not SendRequest(S7PlusFunc_SetVarSubstreamed, Svs, Resp, Tail) then begin
     Debug('PostAuthLegitimation: falha ao enviar blob resolvido (endereco 1846)');
     exit;
   end;
@@ -2193,9 +2316,14 @@ begin
   //CreateObject having succeeded, not to TLS.
   FProtocolVersion := S7PlusVersion_V2;
 
-  if Length(FServerSessionVersion)>0 then
-    FSessionSetupOK := SetupSession
-  else begin
+  if Length(FServerSessionVersion)>0 then begin
+    FSessionSetupOK := SetupSession;
+    if not FSessionSetupOK then begin
+      //the PLC did not take the SessionKey: the session never switches to HMAC framing
+      SetLength(FHarpoSessionKey, 0);
+      SetLength(FHarpoAuthPublicKey, 0);
+    end;
+  end else begin
     FSessionSetupOK := false; //older FW band (Struct-314 SessionKey handshake) - not implemented yet
     Debug('Connect: PLC nao enviou ServerSessionVersion escalar - SetupSession pulado (SessionSetupOK=false).');
   end;
@@ -2221,7 +2349,18 @@ begin
   //PostAuthLegitimation's own comments. Ported from python-snap7's connect(): `if
   //self._session_key is not None and self._session_setup_ok: self._session_activate();
   //self._post_auth_legitimation(password)`.
-  if FSessionSetupOK and (Length(FHarpoSessionKey)>0) then begin
+  if FSessionSetupOK and PlcSimSessionKey then begin
+    //PLCSIM: no address-323 activation - PLCSIM Advanced resets the connection on the next
+    //CreateObject (a subscription) when it was sent (gijzelaerr/s7commplus #66) - and none of
+    //TIA's session-info reads. The password, when there is one, is legitimated here; without
+    //one the session works at the access level the PLCSIM grants without a password.
+    if Password<>'' then begin
+      if PostAuthLegitimation(Password) then
+        Debug('Connect: PLCSIM - senha legitimada.')
+      else
+        Debug('Connect: PLCSIM - legitimacao da senha recusada; a sessao segue no nivel sem senha.');
+    end;
+  end else if FSessionSetupOK and (Length(FHarpoSessionKey)>0) then begin
     if not SessionActivate then
       Debug('Connect: falha na ativacao de sessao (SessionActivate) - operacoes de dados podem continuar bloqueadas.')
     else begin
@@ -2263,6 +2402,8 @@ begin
   FIntegrityIdRead := 0;
   FIntegrityIdWrite := 0;
   SetLength(FServerSessionVersion, 0);
+  SetLength(FHarpoSessionKey, 0);
+  SetLength(FHarpoAuthPublicKey, 0);
   SetLength(FNotifQueue, 0);
   FAlarmSubObjectId := 0;
   SetLength(FAlarmLanguages, 0);
@@ -2468,7 +2609,9 @@ begin
       exit;
     end;
     Consumed2 := DecodeS7PlusHeader(NextFrame, 0, Version2, DataLen2);
-    AllData := BytesConcat(AllData, BytesCopy(NextFrame, Consumed2, DataLen2));
+    //every fragment of a V3 (SessionKey) message carries its own HMAC prefix; the first
+    //one's is taken off later with the message's (FrameApplicationBody/SendRequest)
+    AllData := BytesConcat(AllData, StripV3FragmentHash(Version2, BytesCopy(NextFrame, Consumed2, DataLen2)));
     More := (Length(NextFrame)=Consumed2+DataLen2) and (DataLen2>=FTpduBytes-S7PlusFullFragmentMargin);
   until not More;
   if Length(AllData)>$FFFF then begin
@@ -2668,7 +2811,8 @@ begin
   //confirmed live 2026-08-31 to make PostAuthLegitimation always misread a garbled
   //[IntegrityId+ReturnValue] blob as if it were the ReturnValue alone - reliably
   //producing a sign-bit-set (looks like failure) value regardless of the real result.
-  if (Length(FHarpoSessionKey)>0) and (Length(RespPayload)>1) then begin
+  //A PLCSIM puts it after the body instead (as the V2 replies do): nothing to strip there.
+  if (Length(FHarpoSessionKey)>0) and (not PlcSimSessionKey) and (Length(RespPayload)>1) then begin
     //A rejected legitimation can begin with a value too large for an IntegrityId (a
     //64-bit ReturnValue), which DecodeUInt32VLQ now rejects as out of range. In that
     //case leave the payload unstripped so the caller still sees the real ReturnValue
@@ -2765,7 +2909,7 @@ begin
   end;
   if Length(Response)<10 then exit;
   RespPayload := BytesCopy(Response, 10, Length(Response)-10);
-  if (Length(FHarpoSessionKey)>0) and (Length(RespPayload)>1) then begin
+  if (Length(FHarpoSessionKey)>0) and (not PlcSimSessionKey) and (Length(RespPayload)>1) then begin
     //Leave the payload unstripped if the leading value is not a valid IntegrityId
     //(see the matching note in SendRequest, #155).
     try
@@ -3341,6 +3485,14 @@ begin
   Result := ParseNotification(Frame, CreditTick, Values, Errors);
 end;
 
+class function TS7PlusConnection.StripV3FragmentHash(Version:Byte; const Fragment:TBytes):TBytes;
+begin
+  if (Version=S7PlusVersion_V3) and (Length(Fragment)>=33) and (Fragment[0]=$20) then
+    Result := BytesCopy(Fragment, 33, Length(Fragment)-33)
+  else
+    Result := Fragment;
+end;
+
 class function TS7PlusConnection.StripV3HashPrefix(Version:Byte; const Body:TBytes):TBytes;
 var
   HashLen:Integer;
@@ -3573,9 +3725,15 @@ begin
   Result := true;
 end;
 
+function TS7PlusConnection.PlcSimSessionKey:Boolean;
+begin
+  Result := (Length(FHarpoSessionKey)>0) and (FHarpoAuthFamily=hkfPLCSIM);
+end;
+
 function TS7PlusConnection.CurrentObjectQualifier:TBytes;
 begin
-  if Length(FHarpoSessionKey)>0 then
+  //PLCSIM resets the connection on the V1 layout (gijzelaerr/s7commplus #66)
+  if (Length(FHarpoSessionKey)>0) and not PlcSimSessionKey then
     Result := EncodeObjectQualifierV1(1)
   else
     Result := EncodeObjectQualifier;

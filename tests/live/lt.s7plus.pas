@@ -14,6 +14,7 @@
     S7PLUS_USER       usuario da legitimacao (opcional)
     S7PLUS_PASSWORD   senha da legitimacao (opcional)
     S7PLUS_DEBUG      1: mostra as mensagens do driver
+    S7PLUS_TLS        0: conecta sem TLS (padrao: com TLS)
 
   Os testes que escrevem devolvem o valor que encontraram; o ultimo (ZZ) pede ao CLP que
   recarregue os valores por elemento ("TestDB_Dyn".LoadPattern).
@@ -33,6 +34,7 @@
     S7PLUS_USER       legitimation user (optional)
     S7PLUS_PASSWORD   legitimation password (optional)
     S7PLUS_DEBUG      1: show the driver's own messages
+    S7PLUS_TLS        0: connect without TLS (default: with TLS)
 
   The tests that write put back the value they found; the last one (ZZ) asks the PLC to reload the
   per element values ("TestDB_Dyn".LoadPattern).
@@ -192,6 +194,7 @@ var
   GTried:Boolean;
   GReady:Boolean;
   GVerbose:Boolean;
+  GUseTLS:Boolean;
 
 type
   TSink = class
@@ -221,6 +224,7 @@ begin
   GPassword := GetEnvironmentVariable('S7PLUS_PASSWORD');
   GPortNumber := StrToIntDef(GetEnvironmentVariable('S7PLUS_PORT'), 102);
   GVerbose := GetEnvironmentVariable('S7PLUS_DEBUG')='1';
+  GUseTLS := GetEnvironmentVariable('S7PLUS_TLS')<>'0';
 end;
 
 procedure OpenPort(var APort:TTCP_UDPPort; var ADriver:TS7CommPlusDriver);
@@ -234,6 +238,7 @@ begin
   APort.Timeout := 8000;
   APort.EnableAutoReconnect := true;
   ADriver.CommunicationPort := APort;
+  ADriver.UseTLS := GUseTLS;
   if GUser<>'' then begin
     ADriver.Username := GUser;
     ADriver.Password := GPassword;
