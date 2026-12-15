@@ -505,7 +505,9 @@ type
     //: TS7PlusConnection.WriteMultipleSymbolic. ioOk with Results[i].Ok per item; ioCommError
     //: when a request failed as a whole (then Results says which items were taken before it).
     function WriteMultipleSymbolic(const Items:TS7PlusMultiWriteItemArray; out Results:TS7PlusMultiWriteResultArray):TProtocolIOResult;
-    function WriteSymbolic(AccessArea:Cardinal; const Lids:TS7PlusLIDArray; const Data:TBytes; SoftDataType:Byte=0):TProtocolIOResult;
+    //: SymbolCrc 0 = "skip layout check" (plain Get/SetMultiVariables). Pass the
+    //: BrowseDB leaf's SymbolCrc when the PLC rejects CRC=0 writes.
+    function WriteSymbolic(AccessArea:Cardinal; const Lids:TS7PlusLIDArray; const Data:TBytes; SoftDataType:Byte=0; SymbolCrc:Cardinal=0):TProtocolIOResult;
     //: Reads several symbolic items in one round-trip - see TS7PlusConnection.ReadMultipleSymbolic.
     function ReadMultipleSymbolic(const Items:TS7PlusMultiReadItemArray; out Results:TS7PlusMultiReadResultArray):TProtocolIOResult;
     //: Sets Username and Password in one step and logs the session in with them: with a session
@@ -700,8 +702,16 @@ end;
 
 destructor TS7CommPlusDriver.Destroy;
 begin
-  FreeAndNil(FConnection);
+  { Para as threads de scan (inherited) ANTES de liberar FConnection/TLS.
+    FreeAndNil(FConnection) primeiro deixava SafeScanRead/SSL_read em cima de
+    memoria liberada → heap corrompido e SIGSEGV/__throw_length_error no fechar. }
+  if FConnection <> nil then
+  try
+    FConnection.Disconnect;
+  except
+  end;
   inherited Destroy;
+  FreeAndNil(FConnection);
   FreeAndNil(FAlarmHandlersCS);
 end;
 
@@ -3381,7 +3391,7 @@ begin
   end;
 end;
 
-function TS7CommPlusDriver.WriteSymbolic(AccessArea:Cardinal; const Lids:TS7PlusLIDArray; const Data:TBytes; SoftDataType:Byte):TProtocolIOResult;
+function TS7CommPlusDriver.WriteSymbolic(AccessArea:Cardinal; const Lids:TS7PlusLIDArray; const Data:TBytes; SoftDataType:Byte; SymbolCrc:Cardinal):TProtocolIOResult;
 begin
   if ReadOnly then begin
     Result := ioReadOnlyProtocol;
@@ -3393,7 +3403,7 @@ begin
       Result := FailResult;
       exit;
     end;
-    if FConnection.WriteSymbolic(AccessArea, Lids, Data, 0, SoftDataType) then
+    if FConnection.WriteSymbolic(AccessArea, Lids, Data, SymbolCrc, SoftDataType) then
       Result := ioOk
     else
       Result := FailResult;

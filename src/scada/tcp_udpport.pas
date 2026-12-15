@@ -19,6 +19,7 @@ interface
 uses
   Classes, CommPort, commtypes, socket_types, CrossEvent, MessageSpool,
   syncobjs, crossthreads
+  {$IFDEF ANDROID}, psjavatcp{$ENDIF}
   {$IF defined(WIN32) or defined(WIN64)} //delphi or lazarus over windows
     , Windows, {$IF defined(WIN32)}JwaWinBase,{$ENDIF}
     {$IFDEF FPC}
@@ -114,6 +115,10 @@ type
 
     FConnectThread:TConnectThread;
     PRWTimeout: LongInt;
+{$IFDEF ANDROID}
+    FJavaTcp: TPsJavaTcp;
+    function GetJavaTcpLastError: AnsiString;
+{$ENDIF}
     procedure DoReconnect;
 
     function  GetEnableAutoReconect: Boolean;
@@ -256,6 +261,10 @@ type
     property OnCommErrorWriting;
     //: @seealso TCommPortDriver.OnCommPortDisconnected
     property OnCommPortDisconnected;
+{$IFDEF ANDROID}
+    { Last error from the java.net.Socket path (PsJavaTcp), empty if unused. }
+    property JavaTcpLastError: AnsiString read GetJavaTcpLastError;
+{$ENDIF}
   end;
 
 implementation
@@ -465,6 +474,9 @@ begin
   FConnectThread.DisconnectSocket:=@CloseMySocket;
   FConnectThread.CheckSocket:=@CheckSocket;
   FConnectThread.WakeUp;
+{$IFDEF ANDROID}
+  FJavaTcp := nil;
+{$ENDIF}
 end;
 
 destructor  TTCP_UDPPort.Destroy;
@@ -473,6 +485,9 @@ begin
   FConnectThread.Terminate;
   FConnectThread.WaitEnd;
   FreeAndNil(FConnectThread);
+{$IFDEF ANDROID}
+  FreeAndNil(FJavaTcp);
+{$ENDIF}
   FreeAndNil(fPortIDCS);
   inherited Destroy;
 end;
@@ -480,7 +495,32 @@ end;
 function TTCP_UDPPort.WaitForData(TimeoutMs:LongInt):Boolean;
 var
   s:Tsocket;
+{$IFDEF ANDROID}
+  Deadline: QWord;
+{$ENDIF}
 begin
+{$IFDEF ANDROID}
+  if (FJavaTcp = nil) or (not FJavaTcp.Connected) then begin
+    Result := True;
+    Exit;
+  end;
+  if FJavaTcp.Available > 0 then begin
+    Result := True;
+    Exit;
+  end;
+  if TimeoutMs < 0 then
+    TimeoutMs := 0;
+  Deadline := GetTickCount64 + QWord(TimeoutMs);
+  while GetTickCount64 < Deadline do begin
+    if FJavaTcp.Available > 0 then begin
+      Result := True;
+      Exit;
+    end;
+    Sleep(10);
+  end;
+  Result := FJavaTcp.Available > 0;
+  Exit;
+{$ENDIF}
   s := FSocket;
   //no socket yet/anymore: let the regular read report the failure properly.
   if {$IFDEF WINDOWS}s=INVALID_SOCKET{$ELSE}s<0{$ENDIF} then begin
@@ -491,10 +531,24 @@ begin
   Result := socket_wait_readable(s, TimeoutMs)<>0;
 end;
 
+{$IFDEF ANDROID}
+function TTCP_UDPPort.GetJavaTcpLastError: AnsiString;
+begin
+  if Assigned(FJavaTcp) then
+    Result := FJavaTcp.LastError
+  else
+    Result := '';
+end;
+{$ENDIF}
+
 function TTCP_UDPPort.LocalReallyActive: Boolean;
 var
   x:Tsocket;
 begin
+{$IFDEF ANDROID}
+  Result := Assigned(FJavaTcp) and FJavaTcp.Connected and (not RedundancyStandby);
+  Exit;
+{$ENDIF}
   {$IF defined(WINDOWS)}
     {$IF defined(CPU64)}
     InterLockedExchange64(x, FSocket);
@@ -725,6 +779,9 @@ var
   lidos:LongInt;
   tentativas:Cardinal;
   incretries:Boolean;
+{$IFDEF ANDROID}
+  closed: Boolean;
+{$ENDIF}
 begin
   tentativas := 0;
   lidos := 0;
@@ -732,15 +789,37 @@ begin
   Packet^.Received := 0;
   while (Packet^.Received<Packet^.ToRead) and (tentativas<Packet^.ReadRetries) do begin
     try
+{$IFDEF ANDROID}
+      if Assigned(FJavaTcp) then
+        lidos := FJavaTcp.Recv(@Packet^.BufferToRead[Packet^.Received],
+          Integer(Packet^.ToRead-Packet^.Received), FTimeout)
+      else
+        lidos := -1;
+{$ELSE}
       lidos := socket_recv(FSocket, @Packet^.BufferToRead[Packet^.Received], Packet^.ToRead-Packet^.Received, 0, FTimeout);
+{$ENDIF}
     finally
     end;
 
     if lidos<=0 then begin
+{$IFDEF ANDROID}
+      { -2 timeout: retry. 0 EOF / -1 error: drop Java socket. }
+      if lidos < 0 then begin
+        Packet^.ReadIOResult := iorTimeOut;
+        incretries := true;
+        Inc(tentativas);
+        Continue;
+      end;
+      CloseMySocket(closed);
+      CommPortDisconected;
+      Packet^.ReadIOResult := iorNotReady;
+      Break;
+{$ELSE}
       if not CheckConnection(Packet^.ReadIOResult, incretries, FSocket, @CloseMySocket, @CommPortDisconected) then
         break;
       if incRetries then
         inc(tentativas);
+{$ENDIF}
     end else
       Packet^.Received := Packet^.Received + lidos;
 
@@ -762,6 +841,9 @@ var
   escritos:LongInt;
   tentativas:Cardinal;
   incretries:Boolean;
+{$IFDEF ANDROID}
+  closed: Boolean;
+{$ENDIF}
 begin
   tentativas := 0;
   escritos := 0;
@@ -769,15 +851,30 @@ begin
   Packet^.Written := 0;
   while (Packet^.Written<Packet^.ToWrite) and (tentativas<Packet^.WriteRetries) do begin
     try
+{$IFDEF ANDROID}
+      if Assigned(FJavaTcp) then
+        escritos := FJavaTcp.Send(@Packet^.BufferToWrite[Packet^.Written],
+          Integer(Packet^.ToWrite-Packet^.Written))
+      else
+        escritos := -1;
+{$ELSE}
       escritos := socket_send(FSocket, @Packet^.BufferToWrite[Packet^.Written], Packet^.ToWrite-Packet^.Written, 0, FTimeout);
+{$ENDIF}
     finally
     end;
 
     if escritos<=0 then begin
+{$IFDEF ANDROID}
+      CloseMySocket(closed);
+      CommPortDisconected;
+      Packet^.WriteIOResult := iorPortError;
+      Break;
+{$ELSE}
       if not CheckConnection(Packet^.ReadIOResult, incretries, FSocket, @CloseMySocket, @CommPortDisconected) then
         break;
       if incRetries then
         inc(tentativas);
+{$ENDIF}
     end else
       Packet^.Written := Packet^.Written + escritos;
   end;
@@ -816,6 +913,14 @@ var
   lidos:LongInt;
   ASocket: Tsocket;
 begin
+{$IFDEF ANDROID}
+  LogConnection(llDebug, 'closing the Java TCP socket');
+  if Assigned(FJavaTcp) then
+    FJavaTcp.Close;
+  InterLockedExchange(FSocket, -1);
+  closed := True;
+  Exit;
+{$ENDIF}
   {$IF defined(WINDOWS)}
     {$IF defined(CPU64)}
     InterLockedExchange64(ASocket, FSocket);
@@ -915,6 +1020,24 @@ var
 begin
   Ok:=false;
   MustCloseSocket:=false;
+{$IFDEF ANDROID}
+  { S7Comm+ on Android: java.net.Socket (PsJavaTcp). FPC sockets write COTP CR
+    but never read the CC (received=0); Java blocking I/O matches toybox nc. }
+  if FPortType = ptTCP then begin
+    if FJavaTcp = nil then
+      FJavaTcp := TPsJavaTcp.Create;
+    if FJavaTcp.Connect(FHostName, FPortNumber, FTimeout) then begin
+      InterLockedExchange(FSocket, 1); { sentinel for legacy checks; I/O is Java }
+      Ok := True;
+      LogConnection(llInfo, 'connected (Java TCP)');
+      DoPortOpened(Self);
+    end else begin
+      LogConnection(llError, 'Java TCP connect failed: ' + FJavaTcp.LastError);
+      RefreshLastOSError;
+    end;
+    Exit;
+  end;
+{$ENDIF}
   try
     //##########################################################################
     // RESOLUCAO DE NOMES SOBRE LINUX/FREEBSD e outros.

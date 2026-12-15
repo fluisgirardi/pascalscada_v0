@@ -745,6 +745,24 @@ end;
 
 procedure S7PlusAddSubnodes(var Node:TS7PlusNode; const Obj:TS7PlusObject; const Objects:TS7PlusObjectArray); forward;
 
+{ BrowseDB builds the full type tree. Nested arrays of UDTs can explode into
+  hundreds of thousands of nodes (stack/OOM → hard kill on Android). Cap expansion. }
+const
+  cS7PlusMaxTypeDepth = 24;
+  cS7PlusMaxTypeNodes = 8000;
+  cS7PlusMaxArrayExpand = 64;
+
+var
+  GS7PlusTypeDepth: Integer = 0;
+  GS7PlusTypeNodes: Integer = 0;
+  GS7PlusTypeTruncated: Boolean = False;
+
+function S7PlusTypeBudgetOk: Boolean;
+begin
+  Result := (GS7PlusTypeDepth < cS7PlusMaxTypeDepth) and
+            (GS7PlusTypeNodes < cS7PlusMaxTypeNodes);
+end;
+
 //The size of a structure type counted from its members (classic layout: the end of the last
 //member, rounded up to an even number of bytes), for a type that does not say its size
 //(TComSize). 0 when a member has no known size (a nested structure or array, an unknown type).
@@ -801,7 +819,7 @@ begin
   for i:=0 to 5 do Xx[i] := 0;
   ArrId := 0;
   N := 1;
-  while N<=Integer(Oi.ArrayElementCount) do begin
+  while (N<=Integer(Oi.ArrayElementCount)) and (N<=cS7PlusMaxArrayExpand) and S7PlusTypeBudgetOk do begin
     Label_ := '[';
     for j:=ActDimensions-1 downto 0 do begin
       Label_ := Label_ + IntToStr(Xx[j]+Lowers[j]);
@@ -834,6 +852,8 @@ begin
       SetLength(Subnode.Children, Length(Subnode.Children)+1);
       Subnode.Children[High(Subnode.Children)] := ArrNode;
     end;
+    if not S7PlusTypeBudgetOk then
+      GS7PlusTypeTruncated := true;
 
     //Odometer step (axis 0 fastest).
     inc(Xx[0]);
@@ -851,7 +871,7 @@ end;
 
 procedure S7PlusAddSubnodes(var Node:TS7PlusNode; const Obj:TS7PlusObject; const Objects:TS7PlusObjectArray);
 var
-  i, Elem:Integer;
+  i, Elem, MaxElems:Integer;
   Vte:TS7PlusVartypeElement;
   NameStr:String;
   Subnode:TS7PlusNode;
@@ -862,65 +882,90 @@ var
   Label_:String;
   ArrNode:TS7PlusNode;
 begin
-  for i:=0 to High(Obj.VartypeList) do begin
-    Vte := Obj.VartypeList[i];
-    if i<Length(Obj.VarnameList) then NameStr := Obj.VarnameList[i] else NameStr := '';
-
-    FillChar(Subnode, SizeOf(Subnode), 0);
-    Subnode.NodeType := ntUndefined;
-    Subnode.Name := NameStr;
-    Subnode.AccessId := Vte.Lid;
-    Subnode.SoftDataType := Vte.SoftDataType;
-    Subnode.HasVte := true;
-    Subnode.Vte := Vte;
-    SetLength(Node.Children, Length(Node.Children)+1);
-    Node.Children[High(Node.Children)] := Subnode;
-
-    Oi := Vte.OffsetInfo;
-
-    if Oi.Is1Dim then begin
-      for Elem:=0 to Integer(Oi.ArrayElementCount)-1 do begin
-        Label_ := '['+IntToStr(Elem+Oi.ArrayLowerBound)+']';
-        if Oi.HasRelation then begin
-          HasStructType := S7PlusFindTypeObject(Objects, Oi.RelationId, StructType);
-          Stride := S7PlusTComSize(HasStructType, StructType);
-          //the structure type does not always say its size: work it out from its members
-          if HasStructType and (Stride=0) then
-            Stride := S7PlusStructExtent(StructType, Objects);
-          FillChar(ArrNode, SizeOf(ArrNode), 0);
-          ArrNode.NodeType := ntStructArray;
-          ArrNode.ElemOffset := Elem*Stride;
-          ArrNode.Name := Label_;
-          ArrNode.AccessId := Elem;
-          ArrNode.SoftDataType := Vte.SoftDataType;
-          ArrNode.RelationId := Oi.RelationId;
-          ArrNode.HasVte := true;
-          ArrNode.Vte := Vte;
-          SetLength(Node.Children[High(Node.Children)].Children, Length(Node.Children[High(Node.Children)].Children)+1);
-          Node.Children[High(Node.Children)].Children[High(Node.Children[High(Node.Children)].Children)] := ArrNode;
-          if HasStructType then
-            S7PlusAddSubnodes(Node.Children[High(Node.Children)].Children[High(Node.Children[High(Node.Children)].Children)], StructType, Objects);
-        end else begin
-          Stride := S7PlusDataTypeSize(Vte.SoftDataType, Oi.Unspecified1);
-          FillChar(ArrNode, SizeOf(ArrNode), 0);
-          ArrNode.NodeType := ntArray;
-          ArrNode.Name := Label_;
-          ArrNode.AccessId := Elem;
-          ArrNode.SoftDataType := Vte.SoftDataType;
-          ArrNode.HasVte := true;
-          ArrNode.Vte := Vte;
-          SetLength(Node.Children[High(Node.Children)].Children, Length(Node.Children[High(Node.Children)].Children)+1);
-          Node.Children[High(Node.Children)].Children[High(Node.Children[High(Node.Children)].Children)] := ArrNode;
-        end;
+  if not S7PlusTypeBudgetOk then begin
+    GS7PlusTypeTruncated := true;
+    exit;
+  end;
+  Inc(GS7PlusTypeDepth);
+  try
+    for i:=0 to High(Obj.VartypeList) do begin
+      if not S7PlusTypeBudgetOk then begin
+        GS7PlusTypeTruncated := true;
+        break;
       end;
-    end else if Oi.IsMDim then
-      S7PlusAddMDimSubnodes(Node.Children[High(Node.Children)], Vte, Oi, Objects)
-    else if Oi.HasRelation then begin
-      HasStructType := S7PlusFindTypeObject(Objects, Oi.RelationId, StructType);
-      if HasStructType then
-        S7PlusAddSubnodes(Node.Children[High(Node.Children)], StructType, Objects);
+      Inc(GS7PlusTypeNodes);
+      Vte := Obj.VartypeList[i];
+      if i<Length(Obj.VarnameList) then NameStr := Obj.VarnameList[i] else NameStr := '';
+
+      FillChar(Subnode, SizeOf(Subnode), 0);
+      Subnode.NodeType := ntUndefined;
+      Subnode.Name := NameStr;
+      Subnode.AccessId := Vte.Lid;
+      Subnode.SoftDataType := Vte.SoftDataType;
+      Subnode.HasVte := true;
+      Subnode.Vte := Vte;
+      SetLength(Node.Children, Length(Node.Children)+1);
+      Node.Children[High(Node.Children)] := Subnode;
+
+      Oi := Vte.OffsetInfo;
+
+      if Oi.Is1Dim then begin
+        MaxElems := Integer(Oi.ArrayElementCount);
+        if MaxElems < 0 then MaxElems := 0;
+        if MaxElems > cS7PlusMaxArrayExpand then begin
+          MaxElems := cS7PlusMaxArrayExpand;
+          GS7PlusTypeTruncated := true;
+        end;
+        for Elem:=0 to MaxElems-1 do begin
+          if not S7PlusTypeBudgetOk then begin
+            GS7PlusTypeTruncated := true;
+            break;
+          end;
+          Inc(GS7PlusTypeNodes);
+          Label_ := '['+IntToStr(Elem+Oi.ArrayLowerBound)+']';
+          if Oi.HasRelation then begin
+            HasStructType := S7PlusFindTypeObject(Objects, Oi.RelationId, StructType);
+            Stride := S7PlusTComSize(HasStructType, StructType);
+            //the structure type does not always say its size: work it out from its members
+            if HasStructType and (Stride=0) then
+              Stride := S7PlusStructExtent(StructType, Objects);
+            FillChar(ArrNode, SizeOf(ArrNode), 0);
+            ArrNode.NodeType := ntStructArray;
+            ArrNode.ElemOffset := Elem*Stride;
+            ArrNode.Name := Label_;
+            ArrNode.AccessId := Elem;
+            ArrNode.SoftDataType := Vte.SoftDataType;
+            ArrNode.RelationId := Oi.RelationId;
+            ArrNode.HasVte := true;
+            ArrNode.Vte := Vte;
+            SetLength(Node.Children[High(Node.Children)].Children, Length(Node.Children[High(Node.Children)].Children)+1);
+            Node.Children[High(Node.Children)].Children[High(Node.Children[High(Node.Children)].Children)] := ArrNode;
+            if HasStructType then
+              S7PlusAddSubnodes(Node.Children[High(Node.Children)].Children[High(Node.Children[High(Node.Children)].Children)], StructType, Objects);
+          end else begin
+            Stride := S7PlusDataTypeSize(Vte.SoftDataType, Oi.Unspecified1);
+            FillChar(ArrNode, SizeOf(ArrNode), 0);
+            ArrNode.NodeType := ntArray;
+            ArrNode.Name := Label_;
+            ArrNode.AccessId := Elem;
+            ArrNode.SoftDataType := Vte.SoftDataType;
+            ArrNode.HasVte := true;
+            ArrNode.Vte := Vte;
+            SetLength(Node.Children[High(Node.Children)].Children, Length(Node.Children[High(Node.Children)].Children)+1);
+            Node.Children[High(Node.Children)].Children[High(Node.Children[High(Node.Children)].Children)] := ArrNode;
+          end;
+        end;
+      end else if Oi.IsMDim then
+        S7PlusAddMDimSubnodes(Node.Children[High(Node.Children)], Vte, Oi, Objects)
+      else if Oi.HasRelation then begin
+        HasStructType := S7PlusFindTypeObject(Objects, Oi.RelationId, StructType);
+        if HasStructType then
+          S7PlusAddSubnodes(Node.Children[High(Node.Children)], StructType, Objects);
+      end;
+      //else: scalar leaf, no children.
     end;
-    //else: scalar leaf, no children.
+  finally
+    Dec(GS7PlusTypeDepth);
   end;
 end;
 
@@ -929,6 +974,9 @@ var
   i:Integer;
   Obj:TS7PlusObject;
 begin
+  GS7PlusTypeDepth := 0;
+  GS7PlusTypeNodes := 0;
+  GS7PlusTypeTruncated := false;
   for i:=0 to High(RootNodes) do begin
     if RootNodes[i].NodeType<>ntRoot then continue;
     if S7PlusFindTypeObject(TypeObjects, RootNodes[i].RelationId, Obj) then
