@@ -3836,7 +3836,9 @@ begin
     if ErrText<>'' then
       Debug(Format('ParseSingleReadResponse: PLC retornou erro (returnValue=%d): %s',[RetVal,ErrText]))
     else
-      Debug(Format('ParseSingleReadResponse: PLC retornou erro (returnValue=%d)',[RetVal]));
+      Debug(Format('ParseSingleReadResponse: PLC retornou erro (returnValue=%d), %d bytes: %s ... %s',
+                   [RetVal, Length(Response)-Offset, S7PlusHexStr(BytesCopy(Response, Offset, 32)),
+                    S7PlusHexStr(BytesCopy(Response, Length(Response)-16, 16))]));
     exit;
   end;
 

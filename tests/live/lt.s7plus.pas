@@ -152,6 +152,7 @@ type
     function Check(Report:TStrings):Integer;
   published
     procedure BoolBitsAndStringSizesOfEveryDB;
+    procedure TypeEightBitsAgreeWithTheBytesOfAnAncestor;
   end;
 
   { TTestLiveReconnect }
@@ -1979,6 +1980,192 @@ begin
     WriteLn(Report.Text);
     AssertEquals('see the lines marked <--', 0, Bad);
   finally
+    Report.Free;
+  end;
+end;
+
+//The value proof of #310, read-only: the type-8 Bools of a standard-access block ($08) are read in
+//batches; every byte where one of them is true at a bit other than 0 is a byte where the two rules
+//disagree (new: bit = BitOffsetInfoFlags bits 4..6; old: bit 0 for all). The ancestors of the Bool
+//are then read, nearest first, and the byte at the Bool's place in them decides: it matches the new
+//rule, the old one, or neither (an ancestor that does not come in the classic layout - a struct sent
+//member by member - proves nothing and the next one up is tried).
+procedure TTestLiveTypeInfo.TypeEightBitsAgreeWithTheBytesOfAnAncestor;
+const
+  MaxDBs = 400;
+  MaxGroups = 60;
+  Batch = 80;
+type
+  TBoolRef = record
+    V:TS7PlusVarInfo;
+    Value:Boolean;
+    Read_:Boolean;
+  end;
+var
+  Vars:TS7PlusVarInfoArray;
+  Bools:array of TBoolRef;
+  Items:TS7PlusMultiReadItemArray;
+  Res:TS7PlusMultiReadResultArray;
+  i, j, k, n, b0, Number, Groups, NewOk, OldOk, Neither, Candidates, Off:Integer;
+  Anc:String;
+  AncData:TBytes;
+  NewMask, NewPred, OldPred, Actual:Byte;
+  Report, Done:TStringList;
+  Decided:Boolean;
+  Tried:String;
+  Attr:TS7PlusAttrValues;
+  Fs:TFileStream;
+  Lst:TStringList;
+
+  function Up(const AName:String):String;
+  var
+    q:Integer;
+  begin
+    q := LastDelimiter('.[', AName);
+    Result := Copy(AName, 1, q-1);
+  end;
+
+  function FindVar(const AName:String; out V:TS7PlusVarInfo):Boolean;
+  var
+    q:Integer;
+  begin
+    Result := false;
+    for q:=0 to High(Vars) do
+      if Vars[q].Name=AName then begin
+        V := Vars[q];
+        Result := true;
+        exit;
+      end;
+  end;
+
+var
+  AncV:TS7PlusVarInfo;
+begin
+  Report := TStringList.Create;
+  Done := TStringList.Create;
+  try
+    Groups := 0; NewOk := 0; OldOk := 0; Neither := 0; Candidates := 0;
+    for i:=0 to Min(High(GBlocks), MaxDBs-1) do begin
+      if Groups>=MaxGroups then break;
+      Vars := DbVars(GBlocks[i].Name, Number);
+      SetLength(Bools, 0);
+      for j:=0 to High(Vars) do
+        if (TS7PlusSoftDataType(Vars[j].SoftDataType) in [sdtBOOL, sdtBBOOL]) and (Vars[j].OffsetInfoType=8) and
+           (Vars[j].ByteOffset>=0) and ((Vars[j].BitOffsetFlags and $08)<>0) then begin
+          SetLength(Bools, Length(Bools)+1);
+          Bools[High(Bools)].V := Vars[j];
+          Bools[High(Bools)].Read_ := false;
+        end;
+      if Length(Bools)=0 then continue;
+      //their values, in batches
+      b0 := 0;
+      while b0<=High(Bools) do begin
+        n := Min(Batch, Length(Bools)-b0);
+        SetLength(Items, n);
+        for k:=0 to n-1 do begin
+          FillChar(Items[k], SizeOf(Items[k]), 0);
+          Items[k].AccessArea := S7PlusIds_DBAccessAreaBase+Cardinal(Number);
+          Items[k].Lids := Bools[b0+k].V.Lids;
+          Items[k].ExpectedSize := 1;
+        end;
+        if (GDriver.ReadMultipleSymbolic(Items, Res)=ioOk) and (Length(Res)=n) then
+          for k:=0 to n-1 do
+            if Res[k].Ok and (Length(Res[k].Data)>0) then begin
+              Bools[b0+k].Value := Res[k].Data[0]<>0;
+              Bools[b0+k].Read_ := true;
+            end;
+        Inc(b0, n);
+      end;
+      //S7PLUS_DUMPDIR: the interface description (attribute 2544) of the DB and its type-8 Bools,
+      //to check the bits against the StdO of the interface offline
+      if (GetEnvironmentVariable('S7PLUS_DUMPDIR')<>'') and
+         (GDriver.ReadObjectAttributes(S7PlusIds_DBAccessAreaBase+Cardinal(Number), [S7PlusAttr_InterfaceDesc], Attr)=ioOk) and
+         (Length(Attr)>0) and Attr[0].Found then begin
+        Fs := TFileStream.Create(IncludeTrailingPathDelimiter(GetEnvironmentVariable('S7PLUS_DUMPDIR'))+
+                                 Format('db%d_2544.bin', [Number]), fmCreate);
+        try
+          if Length(Attr[0].Bytes)>0 then Fs.WriteBuffer(Attr[0].Bytes[0], Length(Attr[0].Bytes));
+        finally
+          Fs.Free;
+        end;
+        Lst := TStringList.Create;
+        try
+          for k:=0 to High(Bools) do
+            Lst.Add(Format('%s;%d;%d;$%.2x;%d;%d', [Bools[k].V.Name, Bools[k].V.ByteOffset, Bools[k].V.BitOffset,
+                    Bools[k].V.BitOffsetFlags, Ord(Bools[k].Read_), Ord(Bools[k].Value)]));
+          Lst.SaveToFile(IncludeTrailingPathDelimiter(GetEnvironmentVariable('S7PLUS_DUMPDIR'))+Format('db%d_bools.csv', [Number]));
+        finally
+          Lst.Free;
+        end;
+      end;
+
+      //the bytes where the rules disagree: a true Bool whose new bit is not 0
+      for j:=0 to High(Bools) do begin
+        if Groups>=MaxGroups then break;
+        if not (Bools[j].Read_ and Bools[j].Value and (Bools[j].V.BitOffset<>0)) then continue;
+        if Done.IndexOf(GBlocks[i].Name+'|'+Up(Bools[j].V.Name)+'|'+IntToStr(Bools[j].V.ByteOffset))>=0 then continue;
+        Done.Add(GBlocks[i].Name+'|'+Up(Bools[j].V.Name)+'|'+IntToStr(Bools[j].V.ByteOffset));
+        Inc(Candidates);
+        //what each rule expects in that byte, from every Bool of the same structure and byte
+        NewMask := 0; NewPred := 0; OldPred := 0;
+        for k:=0 to High(Bools) do
+          if Bools[k].Read_ and (Bools[k].V.ByteOffset=Bools[j].V.ByteOffset) and (Up(Bools[k].V.Name)=Up(Bools[j].V.Name)) then begin
+            NewMask := NewMask or (1 shl Bools[k].V.BitOffset);
+            if Bools[k].Value then begin
+              NewPred := NewPred or (1 shl Bools[k].V.BitOffset);
+              OldPred := 1;
+            end;
+          end;
+        //the nearest ancestor whose byte decides
+        Decided := false;
+        Anc := Up(Bools[j].V.Name);
+        Tried := '';
+        while (Anc<>'') and (Pos('.', Anc)>0) and not Decided do begin
+          if not FindVar(Anc, AncV) then
+            Tried := Tried+' '+Anc+'(not listed)'
+          else if AncV.ByteOffset<0 then
+            Tried := Tried+' '+Anc+'(no offset)'
+          else if GDriver.ReadSymbolic(S7PlusIds_DBAccessAreaBase+Cardinal(Number), AncV.Lids, AncData)<>ioOk then
+            Tried := Tried+' '+Anc+'(not read)'
+          else begin
+            Off := Bools[j].V.ByteOffset-AncV.ByteOffset;
+            Tried := Tried+Format(' %s(%d bytes, off %d', [Anc, Length(AncData), Off]);
+            if (Off>=0) and (Off<Length(AncData)) then
+              Tried := Tried+Format(' = $%.2x)', [AncData[Off]])
+            else
+              Tried := Tried+')';
+            if (Off>=0) and (Off<Length(AncData)) then begin
+              Actual := AncData[Off];
+              if (Actual and NewMask)=NewPred then begin
+                Inc(NewOk);
+                Decided := true;
+                Report.Add(Format('%s %s: byte %d of %s = $%.2x, new rule $%.2x (mask $%.2x) - NEW',
+                           [GBlocks[i].Name, Bools[j].V.Name, Off, Anc, Actual, NewPred, NewMask]));
+              end else if (Actual and 1)=OldPred then begin
+                Inc(OldOk);
+                Decided := true;
+                Report.Add(Format('%s %s: byte %d of %s = $%.2x, new rule $%.2x (mask $%.2x) - OLD  <--',
+                           [GBlocks[i].Name, Bools[j].V.Name, Off, Anc, Actual, NewPred, NewMask]));
+              end;
+            end;
+          end;
+          if not Decided then Anc := Up(Anc);
+        end;
+        if not Decided then begin
+          Inc(Neither);
+          Report.Add(Format('%s %s (byte %d bit %d, mask $%.2x pred $%.2x): no ancestor decides:%s',
+                     [GBlocks[i].Name, Bools[j].V.Name, Bools[j].V.ByteOffset, Bools[j].V.BitOffset, NewMask, NewPred, Tried]));
+        end;
+        Inc(Groups);
+      end;
+    end;
+    Report.Add(Format('%d bytes where the rules disagree: %d confirm the new rule, %d the old one, %d undecided',
+                      [Candidates, NewOk, OldOk, Neither]));
+    WriteLn;
+    WriteLn(Report.Text);
+    AssertEquals(Report.Text, 0, OldOk);
+  finally
+    Done.Free;
     Report.Free;
   end;
 end;
