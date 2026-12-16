@@ -883,6 +883,11 @@ begin
         Label_ := '['+IntToStr(Elem+Oi.ArrayLowerBound)+']';
         if Oi.HasRelation then begin
           HasStructType := S7PlusFindTypeObject(Objects, Oi.RelationId, StructType);
+          //The CLASSIC size (TComSize): ElemOffset only feeds ByteOffset (the classic layout the
+          //driver assembles a struct array in, member by member). In an optimized DB the PLC
+          //spaces the elements by OptStructSize instead (a struct of one Bool: 1, TComSize 2 -
+          //gijzelaerr/s7commplus #271), which is why an element's ImageOffset stays -1: nothing
+          //may cut it out of an optimized read of the whole array.
           Stride := S7PlusTComSize(HasStructType, StructType);
           //the structure type does not always say its size: work it out from its members
           if HasStructType and (Stride=0) then

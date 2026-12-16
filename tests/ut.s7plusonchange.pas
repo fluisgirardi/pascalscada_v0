@@ -44,6 +44,9 @@ type
   TS7DriverProbe = class(TS7CommPlusDriver)
   public
     function Attach(const Path:AnsiString; RefBase:Cardinal):Boolean;
+    function AttachTo(const Path:AnsiString; RefBase, ObjectId:Cardinal):Boolean;
+    function Unused:TS7PlusCardinalArray;
+    procedure Forget(ObjectId:Cardinal);
     function Resolved(const Path:AnsiString; const Composite:TS7PlusCompositeItemArray):Boolean;
     procedure Apply(const Values:TS7PlusNotificationValueArray; const Errors:TS7PlusNotificationErrorArray; Now_:QWord);
     procedure LoseSession;
@@ -126,6 +129,11 @@ type
     procedure TheTimeoutIsNeverUnderTenCycles;
     procedure ANegativeTimeoutIsZero;
     procedure WithNoSubscriptionsThereIsNothingToWatch;
+    //assinaturas sem tags / subscriptions left with no tags
+    procedure ASubscriptionWhoseTagsAreAllGoneIsUnused;
+    procedure OneTagLeftKeepsItsSubscription;
+    procedure AForgottenSubscriptionIsNoLongerUnused;
+    procedure LosingTheSessionLeavesNoSubscriptionToDelete;
     procedure RefreshingTheCachesMakesTheTagsResolveAgain;
     procedure RefreshingTheCachesSubscribesAgain;
     procedure RefreshingTheCachesKeepsTheTags;
@@ -165,6 +173,21 @@ implementation
 function TS7DriverProbe.Attach(const Path:AnsiString; RefBase:Cardinal):Boolean;
 begin
   Result := MarkSubscribed(Path, RefBase);
+end;
+
+function TS7DriverProbe.AttachTo(const Path:AnsiString; RefBase, ObjectId:Cardinal):Boolean;
+begin
+  Result := MarkSubscribed(Path, RefBase, ObjectId);
+end;
+
+function TS7DriverProbe.Unused:TS7PlusCardinalArray;
+begin
+  Result := UnusedSubscriptions;
+end;
+
+procedure TS7DriverProbe.Forget(ObjectId:Cardinal);
+begin
+  ForgetSubscription(ObjectId);
 end;
 
 function TS7DriverProbe.Resolved(const Path:AnsiString; const Composite:TS7PlusCompositeItemArray):Boolean;
@@ -875,6 +898,62 @@ begin
   FDriver.TouchSub($70000002, 9050);
   FDriver.Watch(9000+100);
   AssertFalse('both alive', FDriver.ResetScheduled);
+end;
+
+//The PLC keeps sampling a subscription until it is deleted; when every tag it served is gone,
+//the driver deletes it (only it: the session's container stays, gijzelaerr/s7commplus #239).
+procedure TTestS7PlusOnChange.ASubscriptionWhoseTagsAreAllGoneIsUnused;
+var
+  U:TS7PlusCardinalArray;
+begin
+  NewTag('DB4.Var1', 0);
+  NewTag('DB4.Var2', 0);
+  FDriver.AddSub($70000001, 1000);
+  FDriver.AddSub($70000002, 1000);
+  FDriver.AttachTo('DB4.Var1', 1, $70000001);
+  FDriver.AttachTo('DB4.Var2', 2, $70000002);
+  AssertEquals('both in use', 0, Length(FDriver.Unused));
+  FreeAndNil(FTags[1]);
+  U := FDriver.Unused;
+  AssertEquals('one left with no tag', 1, Length(U));
+  AssertEquals('the one of Var2', $70000002, U[0]);
+end;
+
+procedure TTestS7PlusOnChange.OneTagLeftKeepsItsSubscription;
+begin
+  NewTag('DB4.Var1', 0);
+  NewTag('DB4.Var2', 0);
+  FDriver.AddSub($70000001, 1000);
+  FDriver.AttachTo('DB4.Var1', 1, $70000001);
+  FDriver.AttachTo('DB4.Var2', 2, $70000001);
+  FreeAndNil(FTags[0]);
+  AssertEquals('Var2 still uses it', 0, Length(FDriver.Unused));
+  FreeAndNil(FTags[1]);
+  AssertEquals('now nothing does', 1, Length(FDriver.Unused));
+end;
+
+procedure TTestS7PlusOnChange.AForgottenSubscriptionIsNoLongerUnused;
+begin
+  NewTag('DB4.Var1', 0);
+  FDriver.AddSub($70000001, 1000);
+  FDriver.AddSub($70000002, 1000);
+  FDriver.AttachTo('DB4.Var1', 1, $70000001);
+  FDriver.Forget($70000002);
+  AssertEquals('deleted once, not again', 0, Length(FDriver.Unused));
+  //and the one that was kept is still watched
+  FDriver.SetResetScheduled(false);
+  FDriver.Watch(1000+600000);
+  AssertTrue('the other one is still watched', FDriver.ResetScheduled);
+end;
+
+procedure TTestS7PlusOnChange.LosingTheSessionLeavesNoSubscriptionToDelete;
+begin
+  NewTag('DB4.Var1', 0);
+  FDriver.AddSub($70000001, 1000);
+  FDriver.AttachTo('DB4.Var1', 1, $70000001);
+  FreeAndNil(FTags[0]);
+  FDriver.LoseSession;
+  AssertEquals('the session took them along', 0, Length(FDriver.Unused));
 end;
 
 procedure TTestS7PlusOnChange.ZeroTurnsTheWatchdogOff;

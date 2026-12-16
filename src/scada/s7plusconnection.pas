@@ -205,8 +205,9 @@ type
     //: hardware to be the missing "parent object" a Subscription's CreateObject needs
     //: (SubscriptionCreate's envelope "unknown value 1", previously hardcoded 0, was
     //: rejected as "download: no parent object!"/"Download error (IDs & states [main,
-    //: sub, TI, next])!"). Also what the reference's SubscriptionDelete calls "SessionId2"
-    //: and deletes by - NOT the connection's own FSessionId.
+    //: sub, TI, next])!"). The C# reference's SubscriptionDelete ("SessionId2") deletes it,
+    //: which kills every later SubscriptionCreate of the session: never delete it (see
+    //: SubscriptionDeleteById).
     FSubscriptionsContainerObjectId:Cardinal;
     FSubscriptionObjectId:Cardinal;
     FSubscriptionRelationId:Cardinal;
@@ -576,8 +577,13 @@ type
     //: be called again (with a higher limit) before that happens to keep updates flowing.
     //: Fire-and-forget (TransportFlags=0x74 - the reference marks this "no response needed").
     function SubscriptionSetCreditLimit(Limit:SmallInt):Boolean;
-    //: Deletes the active subscription (DeleteObject on the session).
+    //: Deletes the last subscription created (LastSubscriptionObjectId); false when there is
+    //: none. The session's other subscriptions keep running.
     function SubscriptionDelete:Boolean;
+    //: Deletes one subscription by its object id (DeleteObject of that object only, not of
+    //: the session's subscription container, so new subscriptions can still be created).
+    //: An id of 0 sends nothing and returns false.
+    function SubscriptionDeleteById(ObjectId:Cardinal):Boolean;
     //: Parses one incoming Notification frame (unsolicited, Opcode=Notification - arrives
     //: interleaved with ordinary responses on the same connection, so callers must peek the
     //: opcode of whatever LogicalRecv returns before assuming it's a reply to their own
@@ -673,7 +679,8 @@ type
     //: refused the request outright, regardless of what its first payload value looks like.
     function LastResponseWasError:Boolean;
     property OnDebug:TS7PlusDebugEvent read FOnDebug write FOnDebug;
-    //: Whether to activate TLS (after InitSSL, before CreateObject). Most S7-1200/1500
+    //: Whether to activate TLS (after InitSSL, before CreateObject; without TLS no InitSSL is
+    //: sent at all, which some CPUs require of a clear session). Most S7-1200/1500
     //: firmware from TIA Portal V15+ requires this for anything beyond the initial
     //: handshake - default true. Set to false only for known-legacy V1-only firmware.
     //: TPDU size asked for at the COTP connect, as the ISO 8073 code: $07=128, $08=256, $09=512,
@@ -2296,9 +2303,14 @@ begin
   FLastResponseFunction := 0;
 
   if not CotpConnect then exit;
-  if not InitSSL then exit; //always unencrypted - triggers the PLC to prepare for TLS
 
+  //InitSSL (always unencrypted) prepares the PLC for the TLS handshake, so it is sent only
+  //when TLS follows. A session that goes on in the clear after it is ended by a CPU 1511-1 PN
+  //FW V2.9.9 ("System initiated session termination" after SetupSession or the first V3
+  //request), and served without it; WinCC Advanced V15.1 never sends it either
+  //(gijzelaerr/s7commplus #254).
   if FUseTLS then begin
+    if not InitSSL then exit;
     if not ActivateTLS then begin
       Debug('Connect: falha ao ativar TLS - abortando conexao.');
       Disconnect;                //CotpConnect set Connected: without TLS this must not look like a session
@@ -3453,24 +3465,32 @@ begin
 end;
 
 function TS7PlusConnection.SubscriptionDelete:Boolean;
+begin
+  Result := SubscriptionDeleteById(FSubscriptionObjectId);
+  if Result then
+    FSubscriptionObjectId := 0;
+end;
+
+function TS7PlusConnection.SubscriptionDeleteById(ObjectId:Cardinal):Boolean;
 var
   Payload, Resp:TBytes;
 begin
-  //The reference deletes via "SessionId2", not the subscription's own ObjectId - that name
-  //had us fooled into using FSessionId (the connection's actual session id) here, which is
-  //wrong: SessionId2 is the ClassSubscriptions container's ObjectId (see
-  //FSubscriptionsContainerObjectId) - the same "parent object" SubscriptionCreate's envelope
-  //needs. Deleting it tears down the whole container, not just this one subscription -
-  //matches the reference's own "basically a test" scope, but means a fresh
-  //FSubscriptionsContainerObjectId won't be available again until the next new session.
-  Payload := EncodeUInt32(FSubscriptionsContainerObjectId); //DeleteObjectId
+  //The subscription's own object, never the ClassSubscriptions container
+  //(FSubscriptionsContainerObjectId): the container is created once with the session and
+  //every subscription lives in it, so deleting it made every later SubscriptionCreate of the
+  //session fail with OBJECT_NOT_FOUND until a reconnect (gijzelaerr/s7commplus #239, checked
+  //there on a 1211C V4.7, a 1511 V2.9 and a 1512SP F V4.1). An id of 0 is no subscription:
+  //nothing is sent, so a stale id can never delete another object of the PLC.
+  Result := false;
+  if ObjectId=0 then exit;
+  Payload := EncodeUInt32(ObjectId); //DeleteObjectId
   Payload := BytesConcat(Payload, BytesOf([$00]));
   Payload := BytesConcat(Payload, EncodeObjectQualifier);
   Payload := BytesConcat(Payload, EncodeUInt32(0)); //trailing padding
 
   Result := SendRequest(S7PlusFunc_DeleteObject, Payload, Resp);
-  if Result then
-    FSubscriptionObjectId := 0;
+  if not Result then
+    Debug(Format('SubscriptionDeleteById: falha ao remover a subscricao 0x%.8x', [ObjectId]));
 end;
 
 //: Mirrors Notification.Deserialize. Frame is the frame body starting at the Opcode byte

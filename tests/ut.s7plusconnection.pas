@@ -132,6 +132,27 @@ type
     procedure FillersNeverCutATagAndRespectTheLimits;
   end;
 
+  { TTestS7PlusSessionSteps }
+
+  //What goes on the wire for the steps of a session that are not reads or writes.
+  TTestS7PlusSessionSteps = class(TTestCase)
+  private
+    FPort:TFakeCommPort;
+    FConn:TS7ConnectionProbe;
+    function Has(const Frame, Needle:TBytes):Boolean;
+    function FunctionOf(const Frame:TBytes):Word;
+    procedure QueueConnectionConfirm;
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
+  published
+    procedure DeletingASubscriptionDeletesThatObjectOnly;
+    procedure ASubscriptionIdOfZeroSendsNothing;
+    procedure WithNoSubscriptionThereIsNothingToDelete;
+    procedure WithoutTLSTheSessionStartsWithCreateObject;
+    procedure WithTLSInitSSLGoesFirst;
+  end;
+
   { TTestS7PlusDriverFlags }
 
   TTestS7PlusDriverFlags = class(TTestCase)
@@ -869,6 +890,96 @@ end;
 
 { TTestS7PlusMultiWrite }
 
+{ TTestS7PlusSessionSteps }
+
+procedure TTestS7PlusSessionSteps.SetUp;
+begin
+  inherited SetUp;
+  FPort := TFakeCommPort.Create(nil);
+  FPort.Active := true;
+  FConn := TS7ConnectionProbe.Create(FPort, 1);
+  FConn.UseTLS := false;
+end;
+
+procedure TTestS7PlusSessionSteps.TearDown;
+begin
+  FConn.Free;
+  FPort.Free;
+  inherited TearDown;
+end;
+
+function TTestS7PlusSessionSteps.Has(const Frame, Needle:TBytes):Boolean;
+var
+  i:Integer;
+begin
+  Result := false;
+  for i:=0 to Length(Frame)-Length(Needle) do
+    if CompareMem(@Frame[i], @Needle[0], Length(Needle)) then begin
+      Result := true;
+      exit;
+    end;
+end;
+
+//TPKT(4) COTP DT(3) S7+ header(4) opcode(1) reserved(2) function(2)
+function TTestS7PlusSessionSteps.FunctionOf(const Frame:TBytes):Word;
+begin
+  Result := 0;
+  if Length(Frame)>=16 then
+    Result := Frame[14]*256+Frame[15];
+end;
+
+procedure TTestS7PlusSessionSteps.QueueConnectionConfirm;
+begin
+  FPort.QueueResponse(BytesOf('03 00 00 0B 06 D0 00 01 00 01 00'));
+end;
+
+//gijzelaerr/s7commplus #239: deleting the session's subscription container (what the C#
+//reference deletes) made every later subscription of the session fail with OBJECT_NOT_FOUND.
+procedure TTestS7PlusSessionSteps.DeletingASubscriptionDeletesThatObjectOnly;
+var
+  F:TBytes;
+begin
+  FConn.SessionIsUp;
+  FPort.QueueResponse(TpktOf(S7PlusVersion_V2, BytesOf('32 0000 04D4 0000 0001 34 00 00')));
+  AssertTrue('deleted', FConn.SubscriptionDeleteById($70000005));
+  AssertEquals('one request', 1, FPort.WriteCount);
+  F := FPort.WrittenFrame(0);
+  AssertEquals('a DeleteObject', S7PlusFunc_DeleteObject, FunctionOf(F));
+  AssertTrue('of the subscription itself', Has(F, BytesOf('70 00 00 05 00')));
+end;
+
+procedure TTestS7PlusSessionSteps.ASubscriptionIdOfZeroSendsNothing;
+begin
+  FConn.SessionIsUp;
+  AssertFalse('no object', FConn.SubscriptionDeleteById(0));
+  AssertEquals('nothing sent', 0, FPort.WriteCount);
+end;
+
+procedure TTestS7PlusSessionSteps.WithNoSubscriptionThereIsNothingToDelete;
+begin
+  FConn.SessionIsUp;
+  AssertFalse('none created', FConn.SubscriptionDelete);
+  AssertEquals('nothing sent (the container is never deleted)', 0, FPort.WriteCount);
+end;
+
+//gijzelaerr/s7commplus #254: a CPU 1511 FW V2.9.9 ends a clear session that began with InitSSL.
+procedure TTestS7PlusSessionSteps.WithoutTLSTheSessionStartsWithCreateObject;
+begin
+  QueueConnectionConfirm;
+  FConn.Connect('');   //no answer to the CreateObject: fails there
+  AssertTrue('COTP and one more frame', FPort.WriteCount>=2);
+  AssertEquals('CreateObject right after the COTP connect', S7PlusFunc_CreateObject, FunctionOf(FPort.WrittenFrame(1)));
+end;
+
+procedure TTestS7PlusSessionSteps.WithTLSInitSSLGoesFirst;
+begin
+  FConn.UseTLS := true;
+  QueueConnectionConfirm;
+  FConn.Connect('');   //no answer to the InitSSL: fails there
+  AssertTrue('COTP and one more frame', FPort.WriteCount>=2);
+  AssertEquals('InitSSL right after the COTP connect', S7PlusFunc_InitSSL, FunctionOf(FPort.WrittenFrame(1)));
+end;
+
 procedure TTestS7PlusMultiWrite.SetUp;
 begin
   inherited SetUp;
@@ -1414,5 +1525,6 @@ initialization
   RegisterTest(TTestS7PlusNotificationQueue);
   RegisterTest(TTestS7PlusFragments);
   RegisterTest(TTestS7PlusMultiWrite);
+  RegisterTest(TTestS7PlusSessionSteps);
 
 end.

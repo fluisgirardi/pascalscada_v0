@@ -132,6 +132,7 @@ type
     //-- the value changes - the tag kept the value it had before the outage for as long as that took).
     InitialRead:Boolean;
     SubRefBase:Cardinal;  //RefId of this entry's first item; a composite's member j is SubRefBase+j
+    SubObjectId:Cardinal; //the subscription that covers it (0 = none known)
   end;
 
   //-- One subscription object created on the PLC. NextCreditLimit follows the PLC's
@@ -141,6 +142,8 @@ type
     NextCreditLimit:SmallInt;
     LastNotificationAt:QWord;   //GetTickCount64 of its creation, then of every notification
   end;
+
+  TS7PlusCardinalArray = array of Cardinal;
 
   //-- Cache of a DB's or native area's flat variable list (Name/Lids/SoftDataType), so
   //-- resolving many tags on the same DB/area doesn't re-EXPLORE for every single tag.
@@ -340,8 +343,16 @@ type
 
     //-- On-change bookkeeping steps that ManageSubscriptions/the scan thread drive; protected
     //-- so the tests can drive them without a PLC.
-    //: Records that the entry of Path is covered by a subscription whose first item has id RefBase.
-    function MarkSubscribed(const Path:AnsiString; RefBase:Cardinal):Boolean;
+    //: Records that the entry of Path is covered by the subscription ObjectId, whose items for
+    //: this entry start at id RefBase.
+    function MarkSubscribed(const Path:AnsiString; RefBase:Cardinal; ObjectId:Cardinal=0):Boolean;
+    //: The subscriptions made on the PLC that no subscribed entry uses any more (their tags
+    //: were all removed): ManageSubscriptions deletes them.
+    function UnusedSubscriptions:TS7PlusCardinalArray;
+    //: Forgets a subscription (deleted on the PLC, or given up on).
+    procedure ForgetSubscription(ObjectId:Cardinal);
+    //: Deletes on the PLC the subscriptions that UnusedSubscriptions names.
+    procedure DeleteUnusedSubscriptions;
     //: Stands in for path resolution (which needs the PLC): marks the entry of Path resolved,
     //: as a composite of Composite members when any are given.
     function MarkResolved(const Path:AnsiString; const Composite:TS7PlusCompositeItemArray):Boolean;
@@ -1876,13 +1887,14 @@ begin
     end;
 end;
 
-function TS7CommPlusDriver.MarkSubscribed(const Path:AnsiString; RefBase:Cardinal):Boolean;
+function TS7CommPlusDriver.MarkSubscribed(const Path:AnsiString; RefBase:Cardinal; ObjectId:Cardinal):Boolean;
 var
   Idx:Integer;
 begin
   Result := FindScanEntry(Path, Idx);
   if Result then begin
     FScanList[Idx].SubRefBase := RefBase;
+    FScanList[Idx].SubObjectId := ObjectId;
     FScanList[Idx].Subscribed := true;
     FScanList[Idx].InitialRead := true;
   end;
@@ -1938,9 +1950,9 @@ end;
 
 //: Creates the subscriptions for the on-change tags that became resolvable and are not
 //: subscribed yet. Several subscription objects may coexist (one per call), so tags added
-//: later get their own without touching the ones already running - deleting a subscription
-//: would tear down the whole container (see TS7PlusConnection.SubscriptionDelete). Reference
-//: ids are unique across all of them, so a notification identifies its tag by id alone.
+//: later get their own without touching the ones already running; one whose tags are all
+//: gone is deleted (DeleteUnusedSubscriptions). Reference ids are unique across all of them,
+//: so a notification identifies its tag by id alone.
 //: A tag whose subscription cannot be created is polled instead (SubFallback) rather than
 //: left silent.
 procedure TS7CommPlusDriver.SetSubCycleMs(AValue:Integer);
@@ -1963,6 +1975,59 @@ begin
   FSubs[High(FSubs)].ObjectId := ObjectId;
   FSubs[High(FSubs)].NextCreditLimit := CreditLimit;
   FSubs[High(FSubs)].LastNotificationAt := Now_;
+end;
+
+function TS7CommPlusDriver.UnusedSubscriptions:TS7PlusCardinalArray;
+var
+  i, j:Integer;
+  Used:Boolean;
+begin
+  SetLength(Result, 0);
+  for i:=0 to High(FSubs) do begin
+    Used := false;
+    for j:=0 to High(FScanList) do
+      if FScanList[j].Subscribed and (FScanList[j].SubObjectId=FSubs[i].ObjectId) then begin
+        Used := true;
+        break;
+      end;
+    if not Used then begin
+      SetLength(Result, Length(Result)+1);
+      Result[High(Result)] := FSubs[i].ObjectId;
+    end;
+  end;
+end;
+
+procedure TS7CommPlusDriver.ForgetSubscription(ObjectId:Cardinal);
+var
+  i, j:Integer;
+begin
+  for i:=High(FSubs) downto 0 do
+    if FSubs[i].ObjectId=ObjectId then begin
+      for j:=i to High(FSubs)-1 do
+        FSubs[j] := FSubs[j+1];
+      SetLength(FSubs, Length(FSubs)-1);
+    end;
+end;
+
+//: A subscription whose tags were all removed keeps running on the PLC (it costs the PLC a
+//: sampling job and the connection its notifications) until the session ends. Deleting it was
+//: not possible while SubscriptionDelete removed the session's container (and with it every
+//: later subscription); now only the subscription goes. Forgotten even when the delete fails:
+//: its reference ids are never handed out again, so whatever it still sends is ignored.
+procedure TS7CommPlusDriver.DeleteUnusedSubscriptions;
+var
+  Unused:TS7PlusCardinalArray;
+  i:Integer;
+begin
+  if (FConnection=nil) or (not FConnection.Connected) then exit;
+  Unused := UnusedSubscriptions;
+  for i:=0 to High(Unused) do begin
+    if FConnection.SubscriptionDeleteById(Unused[i]) then
+      ConnDebug(Self, Format('ManageSubscriptions: subscricao 0x%.8x sem tags removida', [Unused[i]]))
+    else
+      ConnDebug(Self, Format('ManageSubscriptions: falha ao remover a subscricao 0x%.8x sem tags', [Unused[i]]));
+    ForgetSubscription(Unused[i]);
+  end;
 end;
 
 procedure TS7CommPlusDriver.TouchSubscription(ObjectId:Cardinal; Now_:QWord);
@@ -2012,6 +2077,8 @@ var
   NextId:Cardinal;
   St:TS7PlusSubscriptionState;
 begin
+  DeleteUnusedSubscriptions;
+
   SetLength(Pending, 0);
   for i:=0 to High(FScanList) do
     if FScanList[i].OnChange and FScanList[i].Resolved and (not FScanList[i].Subscribed) and
@@ -2062,7 +2129,7 @@ begin
 
       NextId := FSubNextRefId;
       for i:=FirstPending to k-1 do begin
-        MarkSubscribed(FScanList[Pending[i]].Path, NextId);
+        MarkSubscribed(FScanList[Pending[i]].Path, NextId, St.ObjectId);
         Inc(NextId, EntryItemCount(Pending[i]));
       end;
       FSubNextRefId := NextId;
