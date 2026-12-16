@@ -3855,8 +3855,19 @@ begin
     exit;
   end;
 
-  Data := DecodePValueToBytes(Response, Offset, c);
-  Result := true;
+  //A value this decoder does not know (or a malformed one) raises in the VLQ decoders: the read
+  //fails, it never takes the caller down with an exception.
+  try
+    Data := DecodePValueToBytes(Response, Offset, c);
+    Result := true;
+  except
+    on E:Exception do begin
+      SetLength(Data, 0);
+      Debug(Format('ParseSingleReadResponse: valor nao decodificado (%s), %d bytes: %s ... %s',
+            [E.Message, Length(Response)-Offset, S7PlusHexStr(BytesCopy(Response, Offset, 24)),
+             S7PlusHexStr(BytesCopy(Response, Length(Response)-12, 12))]));
+    end;
+  end;
 end;
 
 function TS7PlusConnection.ParseSingleWriteResponse(const Response:TBytes):Boolean;

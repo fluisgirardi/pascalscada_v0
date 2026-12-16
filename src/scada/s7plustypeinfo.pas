@@ -185,9 +185,10 @@ type
     //: in the dedup optimization and are always read independently.
     ByteOffset:Integer;
     //: Bit within the byte at ByteOffset (0..7) - only meaningful for BOOL members, which
-    //: share a byte with the next ones; 0 for everything else. Read from the low 3 bits of
-    //: the element's AttributeFlags (confirmed on a PLC: three BOOLs of one struct, all at
-    //: byte 114, came out as bits 0, 1, 2; the BitOffsetInfoFlags fields were 0 for all).
+    //: share a byte with the next ones; 0 for everything else. Offset-info type 1 (a member of
+    //: a structure): the low 3 bits of the element's AttributeFlags (confirmed on a PLC: three
+    //: BOOLs of one struct, all at byte 114, came out as bits 0, 1, 2; the BitOffsetInfoFlags
+    //: fields were 0 for all). Type 8: bits 4..6 of BitOffsetInfoFlags.
     BitOffset:Byte;
     //: Where the member sits in the PLC's memory image of the DB/area: the sum of the
     //: OptAddr of the element and of every ancestor. Unlike ByteOffset (the classic layout),
@@ -361,8 +362,17 @@ begin
     end;
 
     2,9: begin //String
-      Info.Unspecified1 := DecU16LE(Data, Offset);
-      Info.Unspecified2 := DecU16LE(Data, Offset+2);
+      //Unspecified1 is the declared length (what S7PlusDataTypeSize takes). A STRING member of a
+      //structure (type 2) sends the two length fields the other way round from a top-level one
+      //(type 9): a String[254] in a struct came as 256, 254 (seen on a PLCSIM Advanced; also
+      //gijzelaerr/s7commplus #238, on a 1211C V4.7, a 1511 V2.9 and a 1512SP F V4.1).
+      if OffsetInfoType=2 then begin
+        Info.Unspecified1 := DecU16LE(Data, Offset+2);
+        Info.Unspecified2 := DecU16LE(Data, Offset);
+      end else begin
+        Info.Unspecified1 := DecU16LE(Data, Offset);
+        Info.Unspecified2 := DecU16LE(Data, Offset+2);
+      end;
       Info.OptAddr := DecU32LE(Data, Offset+4);
       Info.NonOptAddr := DecU32LE(Data, Offset+8);
       Result := Offset+12;
@@ -1083,9 +1093,17 @@ begin
   Info.SoftDataType := Node.SoftDataType;
   if Node.HasVte then Info.SymbolCrc := Node.Vte.SymbolCrc else Info.SymbolCrc := 0;
   Info.ByteOffset := NewByteOffset;
-  if Node.HasVte and (NewByteOffset<>-1) then
-    Info.BitOffset := S7PlusVteAttributeBitOffset(Node.Vte)
-  else
+  //A Bool of offset-info type 8 has its standard-access bit in bits 4..6 of BitOffsetInfoFlags
+  //(the low 3 bits of its AttributeFlags are not a bit offset: always 0 on a PLCSIM Advanced, so
+  //every Bool of a byte collided on bit 0 - gijzelaerr/s7commplus #310). ByteOffset is the
+  //standard layout, so that is the bit that goes with it. Struct members (type 1) keep theirs in
+  //the AttributeFlags.
+  if Node.HasVte and (NewByteOffset<>-1) then begin
+    if S7PlusVteOffsetInfoType(Node.Vte)=8 then
+      Info.BitOffset := S7PlusVteNonOptBitOffset(Node.Vte)
+    else
+      Info.BitOffset := S7PlusVteAttributeBitOffset(Node.Vte);
+  end else
     Info.BitOffset := 0;
   Info.ImageOffset := NewImageOffset;
   if Node.HasVte then

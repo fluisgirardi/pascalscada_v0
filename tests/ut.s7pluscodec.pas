@@ -95,6 +95,7 @@ type
     procedure AnArrayOfUDIntComesOutAsFixedWidth;
     procedure AnArrayOfLIntAndULIntComeOutAsFixedWidth;
     procedure AnArrayOfRealsAndWordsStillComeOutRaw;
+    procedure APackedStructWithTheArrayFlagIsOneStruct;
     procedure ALIntGoesOutAndBackThroughTheDecoder;
 
     //objetos / objects
@@ -478,6 +479,28 @@ begin
                    DecodePValueToBytes(BytesOf('10 0E 02 3F 80 00 00 40 00 00 00'), 0, c));
   AssertBytesEqual('words', BytesOf('01 02 03 04'),
                    DecodePValueToBytes(BytesOf('10 0B 02 01 02 03 04'), 0, c));
+end;
+
+//A PLCSIM Advanced answers the read of a whole FB instance in a DB as [10 17]: the ARRAY flag on a
+//packed struct ($91000005), with no element count - the id, an 8-byte interface timestamp, transport
+//flags $403 (Count2Present) and the count twice (64), then the 64 bytes. Read as an array, the id
+//was taken for a count and the VLQ decoder raised.
+procedure TTestS7PlusCodec.APackedStructWithTheArrayFlagIsOneStruct;
+var
+  data, body:TBytes;
+  c, i, next:Integer;
+begin
+  SetLength(body, 64);
+  for i:=0 to 63 do body[i] := i;
+  data := BytesOf('10 17 91 00 00 05 14 58 0C DF B5 C2 C4 B0 88 03 40 40');
+  SetLength(data, 18+64+2);
+  Move(body[0], data[18], 64);
+  data[18+64] := 0;
+  data[18+64+1] := 0;
+  AssertBytesEqual('the 64 bytes', body, DecodePValueToBytes(data, 0, c));
+  AssertEquals('consumed up to the end of the struct', 18+64, c);
+  next := SkipTypedValue(data, 2, data[1], data[0]);
+  AssertEquals('skipped the same way', 18+64, next);
 end;
 
 procedure TTestS7PlusCodec.ALIntGoesOutAndBackThroughTheDecoder;

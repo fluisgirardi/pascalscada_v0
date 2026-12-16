@@ -41,6 +41,7 @@ type
   published
     procedure AnOptimizedStructsMembersAreLocatedByTheirOptAddr;
     procedure AMemberOfAnArrayHasNoImageOffset;
+    procedure ABoolOfOffsetType8TakesItsBitFromTheFlagsByte;
     //tabela de tipos / type table
     procedure KnownScalarTypesAreSupported;
     procedure StructuralTypesAreNotSupported;
@@ -56,6 +57,7 @@ type
     //offset info (little-endian) / offset info (little endian)
     procedure OffsetInfoType8ReadsTheOptimisedOneFirst;
     procedure OffsetInfoType1ReversesTheOrder;
+    procedure AStringInAStructureHasItsLengthsTheOtherWayRound;
     procedure ArrayOffsetInfoCarriesTheLowerBoundAndTheCount;
     procedure AnArrayOfFBInstancesIsAnArrayOfStructures;
     procedure HardwareAndConnectionIdsAreWords;
@@ -232,6 +234,22 @@ begin
   ParseOffsetInfo(BytesOf('01 00 02 00'), 0, 1, info);
   AssertEquals('not optimised', 1, info.NonOptAddr);
   AssertEquals('optimised',     2, info.OptAddr);
+end;
+
+//A String[254] in a struct (IEnviaSyslog.message.hostname on a PLCSIM Advanced) comes as 256, 254;
+//a top-level String[30] as 30, 32. Unspecified1 is the declared length in both.
+procedure TTestS7PlusTypeInfo.AStringInAStructureHasItsLengthsTheOtherWayRound;
+var
+  info:TS7PlusOffsetInfo;
+  fim:Integer;
+begin
+  fim := ParseOffsetInfo(BytesOf('00 01 FE 00 08 00 00 00 10 00 00 00'), 0, 2, info);
+  AssertEquals('declared length', 254, info.Unspecified1);
+  AssertEquals('read size', 256, S7PlusDataTypeSize(19, info.Unspecified1));
+  AssertEquals('addresses after', 8, info.OptAddr);
+  AssertEquals('bytes read', 12, fim);
+  ParseOffsetInfo(BytesOf('1E 00 20 00 08 00 00 00 10 00 00 00'), 0, 9, info);
+  AssertEquals('top level: declared length first', 30, info.Unspecified1);
 end;
 
 procedure TTestS7PlusTypeInfo.ArrayOffsetInfoCarriesTheLowerBoundAndTheCount;
@@ -505,6 +523,56 @@ begin
   AssertEquals('image: a top level member', 4, Flat[IndexOf('DB4.Var1')].ImageOffset);
   i := Flat[IndexOf('DB4.Var26.v1')].ImageOffset - Flat[IndexOf('DB4.Var26')].ImageOffset;
   AssertEquals('v1 inside the struct bytes', 6, i);
+end;
+
+//Seen on a PLCSIM Advanced (and gijzelaerr/s7commplus #310): the Bools of offset-info type 8 that
+//share a byte all have 0 in the low bits of their AttributeFlags; the standard-access bit is in
+//bits 4..6 of BitOffsetInfoFlags ($08 = classic DB, bits 0..2 = the optimized bit). A Bool of a
+//structure (type 1) keeps its bit in the AttributeFlags.
+procedure TTestS7PlusTypeInfo.ABoolOfOffsetType8TakesItsBitFromTheFlagsByte;
+const
+  Flags:array[0..3] of Byte = ($08, $19, $2A, $3B);   //iCommBLs.BLs[1]: Falha, Estabilizado, Overflow, Underflow
+var
+  Root:TS7PlusNode;
+  Flat:TS7PlusVarInfoArray;
+  i:Integer;
+
+  function BoolOf(const AName:String; AAttr:Word; AFlags:Byte):TS7PlusNode;
+  begin
+    Finalize(Result);           //a loop reuses one temporary: FillChar alone would leak its name
+    FillChar(Result, SizeOf(Result), 0);
+    Result.NodeType := ntVar;
+    Result.Name := AName;
+    Result.SoftDataType := 1;
+    Result.HasVte := true;
+    Result.Vte.AttributeFlags := AAttr;
+    Result.Vte.BitOffsetInfoFlags := AFlags;
+    Result.Vte.OffsetInfo.NonOptAddr := 18;
+  end;
+
+  function BitOf(const AName:String):Integer;
+  var
+    k:Integer;
+  begin
+    Result := -1;
+    for k:=0 to High(Flat) do
+      if Flat[k].Name=AName then Result := Flat[k].BitOffset;
+  end;
+
+begin
+  FillChar(Root, SizeOf(Root), 0);
+  Root.NodeType := ntRoot;
+  Root.Name := 'DB3';
+  SetLength(Root.Children, 6);
+  for i:=0 to 3 do
+    Root.Children[i] := BoolOf('b'+IntToStr(i), $8AC0, Flags[i]);
+  Root.Children[4] := BoolOf('s5', $1A85, $00);     //type 1: the bit is in the AttributeFlags
+  Root.Children[5] := BoolOf('o2', $8000, $22);     //optimized DB: no $08, standard bit 2
+  Flat := S7PlusBuildFlatList(TS7PlusNodeArray.Create(Root));
+  for i:=0 to 3 do
+    AssertEquals('type 8 bit '+IntToStr(i), i, BitOf('DB3.b'+IntToStr(i)));
+  AssertEquals('type 1', 5, BitOf('DB3.s5'));
+  AssertEquals('type 8 of an optimized DB', 2, BitOf('DB3.o2'));
 end;
 
 procedure TTestS7PlusTypeInfo.AMemberOfAnArrayHasNoImageOffset;

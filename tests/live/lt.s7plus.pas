@@ -141,6 +141,19 @@ type
     procedure WhereTheUdtNameComesFrom;
   end;
 
+  { TTestLiveTypeInfo }
+
+  //What the browse says of the Bools and STRINGs of the DBs of the PLC (the test DBs need not be
+  //there): the Bools of offset-info type 8 that share a byte get distinct bits (gijzelaerr/s7commplus
+  //#310: on a PLCSIM Advanced 1239 of 2284 collided before), and a STRING of a structure (type 2,
+  //#238) reads as long as the maximum its own value carries.
+  TTestLiveTypeInfo = class(TLiveCase)
+  private
+    function Check(Report:TStrings):Integer;
+  published
+    procedure BoolBitsAndStringSizesOfEveryDB;
+  end;
+
   { TTestLiveReconnect }
 
   TTestLiveReconnect = class(TLiveCase)
@@ -1897,6 +1910,79 @@ begin
   end;
 end;
 
+//--- TTestLiveTypeInfo ---------------------------------------------------------------------
+
+//Every DB of the PLC (the test DBs need not be there): the top-level Bools that share a byte
+//must get distinct bits, and a STRING's read size must be the maximum length its own value
+//carries in its first byte, plus 2.
+function TTestLiveTypeInfo.Check(Report:TStrings):Integer;
+const
+  MaxDBs = 60;
+  MaxStrings = 60;
+var
+  Vars:TS7PlusVarInfoArray;
+  i, j, k, Number, Strings:Integer;
+  B:TBytes;
+  Line:String;
+  Clash:Boolean;
+begin
+  Result := 0;
+  Strings := 0;
+  for i:=0 to Min(High(GBlocks), MaxDBs-1) do begin
+    Vars := DbVars(GBlocks[i].Name, Number);
+    Report.Add(Format('== %s (DB%d): %d variables', [GBlocks[i].Name, Number, Length(Vars)]));
+    for j:=0 to High(Vars) do begin
+      if (TS7PlusSoftDataType(Vars[j].SoftDataType) in [sdtBOOL, sdtBBOOL]) and (Vars[j].ByteOffset>=0) then begin
+        Clash := false;
+        for k:=0 to j-1 do
+          if (TS7PlusSoftDataType(Vars[k].SoftDataType) in [sdtBOOL, sdtBBOOL]) and
+             (Vars[k].ByteOffset=Vars[j].ByteOffset) and (Vars[k].BitOffset=Vars[j].BitOffset) and
+             (Vars[k].OffsetInfoType=Vars[j].OffsetInfoType) and
+             (Copy(Vars[k].Name, 1, LastDelimiter('.', Vars[k].Name))=Copy(Vars[j].Name, 1, LastDelimiter('.', Vars[j].Name))) then
+            Clash := true;
+        Line := Format('%s %s: BOOL type %d flags $%.2x byte %d bit %d image %d', [GBlocks[i].Name, Vars[j].Name,
+                       Vars[j].OffsetInfoType, Vars[j].BitOffsetFlags, Vars[j].ByteOffset, Vars[j].BitOffset, Vars[j].ImageOffset]);
+        if Clash then begin
+          Line := Line+'  <-- same bit as a Bool before it';
+          Inc(Result);
+        end;
+        Report.Add(Line);
+      end;
+      if (TS7PlusSoftDataType(Vars[j].SoftDataType)=sdtSTRING) and (Strings<MaxStrings) and
+         ((Pos('[', Vars[j].Name)=0) or (Copy(Vars[j].Name, Length(Vars[j].Name)-2, 3)='[1]')) then begin
+        Inc(Strings);
+        if GDriver.ReadSymbolic(S7PlusIds_DBAccessAreaBase+Cardinal(Number), Vars[j].Lids, B)<>ioOk then begin
+          Report.Add(Format('%s %s: STRING type %d size %d, not read', [GBlocks[i].Name, Vars[j].Name, Vars[j].OffsetInfoType, Vars[j].DataSize]));
+          continue;
+        end;
+        Line := Format('%s %s: STRING type %d size %d, value says %d', [GBlocks[i].Name, Vars[j].Name,
+                       Vars[j].OffsetInfoType, Vars[j].DataSize, Integer(B[0])+2]);
+        if (Length(B)>0) and (Vars[j].DataSize<>Integer(B[0])+2) then begin
+          Line := Line+'  <-- differs';
+          Inc(Result);
+        end;
+        Report.Add(Line);
+      end;
+    end;
+  end;
+end;
+
+procedure TTestLiveTypeInfo.BoolBitsAndStringSizesOfEveryDB;
+var
+  Report:TStringList;
+  Bad:Integer;
+begin
+  Report := TStringList.Create;
+  try
+    Bad := Check(Report);
+    WriteLn;
+    WriteLn(Report.Text);
+    AssertEquals('see the lines marked <--', 0, Bad);
+  finally
+    Report.Free;
+  end;
+end;
+
 //--- TTestLiveReconnect --------------------------------------------------------------------
 
 procedure TTestLiveReconnect.TheTagsComeBackAfterThePortIsClosedAndOpened;
@@ -2096,6 +2182,7 @@ initialization
   RegisterTest(TTestLiveTags);
   RegisterTest(TTestLiveBlockHash);
   RegisterTest(TTestLiveUdtNames);
+  RegisterTest(TTestLiveTypeInfo);
   RegisterTest(TTestLiveReconnect);
   RegisterTest(TTestLiveReadSomethingAlways);
   RegisterTest(TTestLiveZZRestore);

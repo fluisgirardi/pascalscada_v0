@@ -580,6 +580,23 @@ begin
   end;
 end;
 
+//: A struct id of a packed struct (a system datatype, an FB instance...): its members travel as one
+//: opaque blob after an interface timestamp. Both ranges exclusive, as in the C# reference.
+function IsPackedStructId(StructId:Cardinal):Boolean;
+begin
+  Result := ((StructId>$90000000) and (StructId<$9FFFFFFF)) or
+            ((StructId>$02000000) and (StructId<$02FFFFFF));
+end;
+
+//: A STRUCT PValue (flags at Offset) whose id is a packed struct's. A PLCSIM Advanced sends a packed
+//: struct read whole (an FB instance in a DB, a system type) with the array flag ($10) set and no
+//: element count: [10 17][id][timestamp][flags][count]... - it is one struct, not an array.
+function IsFlaggedPackedStruct(const Data:TBytes; Offset:Integer):Boolean;
+begin
+  Result := (Offset+6<=Length(Data)) and (Data[Offset+1]=S7PlusType_STRUCT) and
+            IsPackedStructId(DecodeUInt32(Data, Offset+2));
+end;
+
 function DecodePValueToBytes(const Data:TBytes; Offset:Integer; out Consumed:Integer):TBytes;
 var
   Flags, DataType:Byte;
@@ -601,7 +618,7 @@ begin
   DataType := Data[Offset+1];
   Consumed := 2;
 
-  IsArray := (Flags and $10)<>0;
+  IsArray := ((Flags and $10)<>0) and not IsFlaggedPackedStruct(Data, Offset);
 
   if IsArray then begin
     Count := DecodeUInt32VLQ(Data, Offset+Consumed, c);
@@ -742,8 +759,7 @@ begin
       StructId := DecodeUInt32(Data, Offset+Consumed);
       Consumed := Consumed+4;
 
-      if ((StructId>$90000000) and (StructId<$9FFFFFFF)) or
-         ((StructId>$02000000) and (StructId<$02FFFFFF)) then begin
+      if IsPackedStructId(StructId) then begin
         Consumed := Consumed+8; //PackedStructInterfaceTimestamp (fixed UInt64)
         TransportFlags := DecodeUInt32VLQ(Data, Offset+Consumed, c);
         Consumed := Consumed+c;
@@ -783,9 +799,30 @@ var
   Count, c, ElemSize, i:Integer;
   Len:Cardinal;
   SubFlags, SubType:Byte;
+  TransportFlags:Cardinal;
+  Packed_:Boolean;
 begin
   Result := Offset;
-  IsArray := (Flags and $10)<>0;
+  //Offset is just past the [flags][datatype] header
+  Packed_ := (DataType=S7PlusType_STRUCT) and (Offset+4<=Length(Data)) and
+             IsPackedStructId(DecodeUInt32(Data, Offset));
+  IsArray := ((Flags and $10)<>0) and not Packed_;
+
+  if Packed_ then begin
+    //[id][timestamp][transport flags][count]([count2])[count bytes] - see DecodePValueToBytes
+    Result := Result+4+8;
+    if Result>=Length(Data) then exit;
+    TransportFlags := DecodeUInt32VLQ(Data, Result, c);
+    Result := Result+c;
+    Len := DecodeUInt32VLQ(Data, Result, c);
+    Result := Result+c;
+    if (TransportFlags and $400)<>0 then begin
+      Len := DecodeUInt32VLQ(Data, Result, c);
+      Result := Result+c;
+    end;
+    Result := Result+Integer(Len);
+    exit;
+  end;
 
   if IsArray then begin
     if Result>=Length(Data) then exit;
