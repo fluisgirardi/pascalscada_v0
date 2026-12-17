@@ -16,11 +16,6 @@ uses SysUtils;
 const
   LUT_SEED_WORD_COUNT = 256;
 
-//: LutSeed/HarpoHashSeed's 512 bytes, reinterpreted as 256 little-endian uint16 words
-//: (both primitives only ever read it 2 bytes at a time, at even offsets).
-var
-  LutSeedWords:array[0..LUT_SEED_WORD_COUNT-1] of Word;
-
 //: One HarpoHash round on 16 bytes, via a fixed 512-byte table. Raises on wrong size.
 function Lut1(const State:TBytes):TBytes;
 //: Derives the 4KB working table (1024 little-endian uint32s) from a 16-byte seed key.
@@ -30,6 +25,11 @@ function GenerateLookupTable(const Key:TBytes):TBytes;
 function HashBlock(const Data, Lut:TBytes):TBytes;
 
 implementation
+
+//: LutSeed/HarpoHashSeed's 512 bytes, reinterpreted as 256 little-endian uint16 words
+//: (both primitives only ever read it 2 bytes at a time, at even offsets).
+var
+  LutSeedWords:array[0..LUT_SEED_WORD_COUNT-1] of Word;
 
 procedure InitLutSeedWords;
 const

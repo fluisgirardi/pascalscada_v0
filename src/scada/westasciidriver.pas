@@ -319,13 +319,14 @@ type
 
   procedure SetTagBuilderToolForWest6100Protocol(TagBuilderTool:TOpenTagEditor);
 
-var
-  ParameterList:array[$00..$1b] of TParameter;
-
 implementation
 
 uses PLCTagNumber, math, dateutils, hsstrings,
   pascalScadaMTPCPU;
+
+var
+  //the parameters a West 6100 knows, filled in the initialization
+  ParameterList:array[$00..$1b] of TParameter;
 
 constructor TWestASCIIDriver.Create(AOwner:TComponent);
 begin

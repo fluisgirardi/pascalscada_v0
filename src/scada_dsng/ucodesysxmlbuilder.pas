@@ -75,6 +75,8 @@ type
     property NamePrefix: string read FNamePrefix;
   end;
 
+implementation
+
 var
   {: Last Codesys XML used in this IDE session; loaded automatically when the
      wizard is opened again. }
@@ -84,14 +86,12 @@ var
      MUST stay UNSORTED: Values[key] := value updates via Strings[i] := ...,
      which is illegal on a sorted TStringList. }
   CodesysUseState: TStringList;
-
-const
+  {: Last editor settings, also kept for the lifetime of the IDE session
+     (they were writable typed constants). }
   CodesysLastNamespace: LongInt = 4;
   CodesysLastPathPrefix: string = '|var|';
   CodesysLastPeriod: LongInt = 100;
   CodesysLastNamePrefix: string = '';
-
-implementation
 
 constructor TfrmCodesysXmlBuilder.Create(AOwner: TComponent);
 begin

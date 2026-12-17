@@ -1016,8 +1016,12 @@ type
     property OnRedundancyRoleChange:TNotifyEvent read FOnRedundancyRoleChange write FOnRedundancyRoleChange;
   end;
 
-var
+implementation
 
+uses dateutils, PLCTag, hsstrings, math, pascalScadaMTPCPU, pscadalog,
+  redundancyagent;
+
+var
   {$IFDEF PORTUGUES}
   {:
   Contador de drivers criados, usado para gerar nomes únicos dos eventos
@@ -1034,11 +1038,6 @@ var
   }
   {$ENDIF}
    DriverCount:Cardinal;
-
-implementation
-
-uses dateutils, PLCTag, hsstrings, math, pascalScadaMTPCPU, pscadalog,
-  redundancyagent;
 
 {$IFDEF PORTUGUES}
 //: Publica um pedido de escrita (lcTag, llDebug) com o tag como fonte e os valores.

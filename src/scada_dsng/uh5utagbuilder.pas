@@ -79,6 +79,14 @@ type
     procedure SetImportedKeys(const AKeys: TStrings);
   end;
 
+const
+  {: Must match H5UTAG_FUNC_UB / H5UTAG_FUNC_UW in H5UTagDriver.pas. Kept local
+     so the design-time wizard does not need to use the runtime driver unit. }
+  H5U_IMPORT_FUNC_UB = 1;
+  H5U_IMPORT_FUNC_UW = 2;
+
+implementation
+
 var
   {: Last AutoShop CSV used in this IDE session; loaded automatically when the
      wizard is opened again. }
@@ -90,14 +98,6 @@ var
   H5ULastStation: LongInt = 1;
   H5ULastPeriod: LongInt = 100;
   H5ULastUseCsvPeriod: Boolean = true;
-
-const
-  {: Must match H5UTAG_FUNC_UB / H5UTAG_FUNC_UW in H5UTagDriver.pas. Kept local
-     so the design-time wizard does not need to use the runtime driver unit. }
-  H5U_IMPORT_FUNC_UB = 1;
-  H5U_IMPORT_FUNC_UW = 2;
-
-implementation
 
 constructor TfrmH5UTagBuilder.Create(AOwner: TComponent);
 begin
