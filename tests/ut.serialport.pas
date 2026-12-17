@@ -373,12 +373,6 @@ begin
   AssertTrue('same settings', primeiro=IdOf('ttyUSB0'));
 end;
 
-{$IFDEF UNIX}
-{ TTestSerialPortOverADevice }
-
-const
-  DRIVER_DE_TESTE = 91;
-
 procedure TTestSerialPort.AFormWithParidadeSetsTheParity;
 begin
   //Paridade was the name of Parity
@@ -387,6 +381,12 @@ begin
                            'end'+LineEnding);
   AssertEquals('parity', Ord(spEven), Ord(FPorta.Parity));
 end;
+
+{$IFDEF UNIX}
+{ TTestSerialPortOverADevice }
+
+const
+  DRIVER_DE_TESTE = 91;
 
 procedure TTestSerialPortOverADevice.SetUp;
 begin

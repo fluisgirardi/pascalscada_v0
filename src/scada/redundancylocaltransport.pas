@@ -532,11 +532,15 @@ begin
   name:=UserFolder+'/'+GroupHash(Group)+'.sock';
   if Length(name)>=100 then exit(false);
   Move(name[1], Addr.sun_path[0], Length(name));
-  Len:=SizeOf(Addr);
+  //the size of the address up to the end of the path (SUN_LEN), not SizeOf(Addr): FPC
+  //declares 108 bytes of path, the BSD kernels take 104 and refuse a longer address
+  //(bind and connect failed with EINVAL on FreeBSD)
+  Len:=SizeOf(Addr)-SizeOf(Addr.sun_path)+Length(name)+1;
   {$ENDIF}
-  {$IFDEF SOCK_HAS_SINLEN}
+  //the same condition under which the Sockets unit declares sun_len
+  {$IF defined(FreeBSD) or defined(Darwin) or defined(Haiku) or defined(OpenBSD)}
   Addr.sun_len:=Len;
-  {$ENDIF}
+  {$IFEND}
   Result:=true;
 end;
 
