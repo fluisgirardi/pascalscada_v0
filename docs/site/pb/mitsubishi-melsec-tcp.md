@@ -30,7 +30,7 @@ Grave os parâmetros e reinicie a CPU. Cada conexão configurada atende um clien
 | `ReadSomethingAlways` | `True` | Lê algum tag a cada ciclo mesmo sem necessidade, mantendo a conexão ativa. |
 | `Output_M_MaxHole`, `Output_SM_MaxHole`, `Output_L_MaxHole`, `Output_F_MaxHole`, `Output_V_MaxHole`, `Output_X_MaxHole`, `Output_Y_MaxHole`, `Output_B_MaxHole` | 10 | Para cada área de relés, quantos endereços **não mapeados** o driver aceita entre dois tags para ainda lê-los na mesma requisição. |
 | `Register_D_MaxHole`, `Register_SD_MaxHole` | 10 | O mesmo para as áreas de registradores. |
-| `SerieCLP` | `Serie_Q_L` | Reservada para diferenças entre séries; a versão atual do driver TCP não a usa — deixe no padrão. |
+| `PLCSeries` | `Serie_Q_L` | Reservada para diferenças entre séries; a versão atual do driver TCP não a usa — deixe no padrão. |
 
 O driver agrupa tags vizinhos da mesma área em uma requisição (até 10 dispositivos por bloco). Um "buraco" maior que `*_MaxHole` entre dois tags gera duas requisições. Se você tem D100 e D125 e nada entre eles, ler os dois de uma vez (`MaxHole ≥ 25`) custa uma mensagem só.
 

@@ -24,7 +24,7 @@ Independent of operating system, the TSerialPort class has the following propert
   * **Baudrate** : communication speed in bits per second that will be used on the configured serial port while it’s in use. Baud rates between 110 bps and 115200 bps are accepted.
   * **DataBits** : Defines the word length in bits that will be used when communicating with the serial port. Only the size of 7 or 8 bits are accepted, the default is 8 bits. Some protocols requires the value of this property set to 7 bits, like Modbus ASCII. Others requires the word size of 8 bits, like Mobus RTU.
   * **StopBits** : Configure how many bits will be used to mark start and the end of each word transmitted or received in the serial communication. Valid values are 1 or 2 stop bits. The default is 1 stop bit.
-  * **Paridade:** configures if each word received word will have a parity error check, and if error check exists, this defines if it will be even or odd.
+  * **Parity:** configures if each word received word will have a parity error check, and if error check exists, this defines if it will be even or odd.
   * **Timeout** : defines the maximum time that the serial port will wait for reading a certain amount of data. This time is set in milliseconds. In cases of timeout overflow, a clean up of the read and write buffers is performed.
   * **AcceptAnyPortName** : if this property is enabled on a Unix system (Linux, FreeBSD, etc), makes the TSerialPort accept any device name on the COMPort property. Very useful when some some drivers create devices with names that don’t matches the patterns described above.
   * **WriteReadDelay** : Delay in milliseconds between write and read commands.

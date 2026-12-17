@@ -16,24 +16,30 @@ type
   THMIBandeja = class(TCustomPanel)
   private
     fOnConvertDintToColor: TOnConvertDintToColor;
+    //BandejaTextPLCTag, the former name of TextPLCTag, in a form saved before the rename:
+    //the name of the tag is kept until Loaded, when the form's components all exist
+    FStreamedTextPLCTag: String;
     procedure TagBackgroundColorChanged(Sender: TObject);
-    procedure TagBandejaTextChanged(Sender: TObject);
+    procedure TagTextChanged(Sender: TObject);
     procedure TagBorderColorChanged(Sender: TObject);
+    procedure ReadBandejaTextPLCTag(Reader: TReader);
   protected
     FBackgroundColorPLCTag: TPLCNumber;
-    FBandejaTextPLCTag: TPLCStructString;
+    FTextPLCTag: TPLCStructString;
     FBorderColorPLCTag: TPLCNumber;
     function DIntToColor(aDInt: LongInt; out Lumin: LongInt): TColor;
     procedure SetBackgroundColorPLCTag(AValue: TPLCNumber); virtual;
-    procedure SetBandejaTextPLCTag(AValue: TPLCStructString); virtual;
+    procedure SetTextPLCTag(AValue: TPLCStructString); virtual;
     procedure SetBorderColorPLCTag(AValue: TPLCNumber); virtual;
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
+    procedure DefineProperties(Filer: TFiler); override;
+    procedure Loaded; override;
   public
     destructor Destroy; override;
   published
     property BorderColorPLCTag:TPLCNumber read FBorderColorPLCTag Write SetBorderColorPLCTag;
     property BackgroundColorPLCTag:TPLCNumber read FBackgroundColorPLCTag Write SetBackgroundColorPLCTag;
-    property BandejaTextPLCTag:TPLCStructString read FBandejaTextPLCTag write SetBandejaTextPLCTag;
+    property TextPLCTag:TPLCStructString read FTextPLCTag write SetTextPLCTag;
     property OnConvertDintToColor:TOnConvertDintToColor read fOnConvertDintToColor write FOnConvertDintToColor;
   published
     property Align;
@@ -142,17 +148,51 @@ begin
       FBackgroundColorPLCTag:=nil;
     end;
 
-    if AComponent=FBandejaTextPLCTag then begin
-      FBandejaTextPLCTag:=nil;
+    if AComponent=FTextPLCTag then begin
+      FTextPLCTag:=nil;
     end;
   end;
+end;
+
+procedure THMIBandeja.DefineProperties(Filer: TFiler);
+begin
+  inherited DefineProperties(Filer);
+  Filer.DefineProperty('BandejaTextPLCTag', @ReadBandejaTextPLCTag, nil, false);
+end;
+
+procedure THMIBandeja.ReadBandejaTextPLCTag(Reader: TReader);
+begin
+  FStreamedTextPLCTag:=Reader.ReadIdent;
+end;
+
+procedure THMIBandeja.Loaded;
+var
+  aRoot, aTag: TComponent;
+  p: Integer;
+begin
+  inherited Loaded;
+  if FStreamedTextPLCTag='' then exit;
+
+  //"Tag" is a component of the same owner, "Form2.Tag" one of another form
+  aTag:=nil;
+  p:=Pos('.', FStreamedTextPLCTag);
+  if p>0 then begin
+    aRoot:=FindGlobalComponent(Copy(FStreamedTextPLCTag, 1, p-1));
+    if Assigned(aRoot) then
+      aTag:=aRoot.FindComponent(Copy(FStreamedTextPLCTag, p+1, MaxInt));
+  end else if Assigned(Owner) then
+    aTag:=Owner.FindComponent(FStreamedTextPLCTag);
+  FStreamedTextPLCTag:='';
+
+  if aTag is TPLCStructString then
+    SetTextPLCTag(TPLCStructString(aTag));
 end;
 
 destructor THMIBandeja.Destroy;
 begin
   SetBorderColorPLCTag(nil);
   SetBackgroundColorPLCTag(nil);
-  SetBandejaTextPLCTag(nil);
+  SetTextPLCTag(nil);
   inherited Destroy;
 end;
 
@@ -175,10 +215,10 @@ begin
   end;
 end;
 
-procedure THMIBandeja.TagBandejaTextChanged(Sender: TObject);
+procedure THMIBandeja.TagTextChanged(Sender: TObject);
 begin
-  if Assigned(FBandejaTextPLCTag) then
-    Caption:=FBandejaTextPLCTag.Value;
+  if Assigned(FTextPLCTag) then
+    Caption:=FTextPLCTag.Value;
 end;
 
 procedure THMIBandeja.TagBorderColorChanged(Sender: TObject);
@@ -227,21 +267,21 @@ begin
   FBackgroundColorPLCTag:=AValue;
 end;
 
-procedure THMIBandeja.SetBandejaTextPLCTag(AValue: TPLCStructString);
+procedure THMIBandeja.SetTextPLCTag(AValue: TPLCStructString);
 begin
-  if FBandejaTextPLCTag=AValue then Exit;
+  if FTextPLCTag=AValue then Exit;
 
-  if Assigned(FBandejaTextPLCTag) then begin
-    FBandejaTextPLCTag.RemoveAllHandlersFromObject(Self);
-    FBandejaTextPLCTag.RemoveFreeNotification(Self);
+  if Assigned(FTextPLCTag) then begin
+    FTextPLCTag.RemoveAllHandlersFromObject(Self);
+    FTextPLCTag.RemoveFreeNotification(Self);
   end;
 
   if Assigned(AValue) then begin
-    AValue.AddTagChangeHandler(@TagBandejaTextChanged);
+    AValue.AddTagChangeHandler(@TagTextChanged);
     AValue.FreeNotification(Self);
   end;
 
-  FBandejaTextPLCTag:=AValue;
+  FTextPLCTag:=AValue;
 end;
 
 end.

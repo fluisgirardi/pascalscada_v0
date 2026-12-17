@@ -36,7 +36,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, Graphics, Forms, fpcunit, testregistry,
-  HMIBandeja, testsupport.faketag;
+  HMIBandeja, plcstructstring, testsupport.faketag, testsupport.streaming;
 
 type
 
@@ -76,6 +76,9 @@ type
     //os tags / the tags
     procedure ADestroyedTagLetsGoOfTheTray;
     procedure ChangingTagsStopsTheOldOne;
+
+    //nomes antigos em forms salvos antes / old names in forms saved before
+    procedure AFormWithBandejaTextPLCTagSetsTheTextTag;
   end;
 
 implementation
@@ -262,6 +265,28 @@ begin
     AssertEquals('o tag antigo nao avisa mais', 0, FConversoes);
   finally
     outro.Free;
+  end;
+end;
+
+procedure TTestHMIBandeja.AFormWithBandejaTextPLCTagSetsTheTextTag;
+var
+  dono:TComponent;
+  texto:TPLCStructString;
+  bandeja:THMIBandeja;
+begin
+  //BandejaTextPLCTag was the name of TextPLCTag: the tag is found by name in the
+  //owner, once the form is loaded
+  dono:=TComponent.Create(nil);
+  try
+    texto:=TPLCStructString.Create(dono);
+    texto.Name:='CaptionTag';
+    bandeja:=THMIBandeja.Create(dono);
+    LoadFromFormText(bandeja, 'object Bandeja1: THMIBandeja'+LineEnding+
+                              '  BandejaTextPLCTag = CaptionTag'+LineEnding+
+                              'end'+LineEnding);
+    AssertSame('the text tag', texto, bandeja.TextPLCTag);
+  finally
+    dono.Free;
   end;
 end;
 

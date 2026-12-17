@@ -37,7 +37,8 @@ interface
 uses
   Classes, SysUtils, fpcunit, testregistry,
   CommPort, commtypes,
-  testsupport.bytes, testsupport.fakeport, testsupport.fakedriver;
+  testsupport.bytes, testsupport.fakeport, testsupport.fakedriver,
+  testsupport.streaming;
 
 type
 
@@ -676,30 +677,13 @@ begin
 end;
 
 procedure TTestCommPort.AFormWithTheOldLogPropertiesStillLoads;
-const
-  //a port as a form saved it while LogIOActions and LogFile existed
-  OldForm = 'object Porta: TFakeCommPort'+LineEnding+
-            '  LogIOActions = True'+LineEnding+
-            '  LogFile = ''/tmp/old.log'''+LineEnding+
-            '  ReadRetries = 7'+LineEnding+
-            'end'+LineEnding;
-var
-  Text, Bin:TMemoryStream;
-  S:AnsiString;
 begin
-  S:=OldForm;
-  Text:=TMemoryStream.Create;
-  Bin:=TMemoryStream.Create;
-  try
-    Text.WriteBuffer(S[1], Length(S));
-    Text.Position:=0;
-    ObjectTextToBinary(Text, Bin);
-    Bin.Position:=0;
-    Bin.ReadComponent(FPorta);
-  finally
-    Text.Free;
-    Bin.Free;
-  end;
+  //a port as a form saved it while LogIOActions and LogFile existed
+  LoadFromFormText(FPorta, 'object Porta: TFakeCommPort'+LineEnding+
+                           '  LogIOActions = True'+LineEnding+
+                           '  LogFile = ''/tmp/old.log'''+LineEnding+
+                           '  ReadRetries = 7'+LineEnding+
+                           'end'+LineEnding);
 
   AssertEquals('the properties after them are read', 7, FPorta.ReadRetries);
 end;

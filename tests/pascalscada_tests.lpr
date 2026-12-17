@@ -10,6 +10,7 @@ uses
   testsupport.protocol,
   testsupport.fakeport,
   testsupport.faketag,
+  testsupport.streaming,
   testsupport.fakedriver,
   testsupport.fakeserver,
   testsupport.fakeserial,

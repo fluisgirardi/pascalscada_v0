@@ -226,12 +226,12 @@ begin
     S.COMPort := 'ttyS9';
     S.BaudRate := br9600;
     S.DataBits := db7;
-    S.Paridade := spEven;
+    S.Parity := spEven;
     S.StopBits := sb2;
     AssertEquals('ttyS9 9600 7E2', TSerialPortAccess(S).LogDescription);
     S.BaudRate := br115200;
     S.DataBits := db8;
-    S.Paridade := spNone;
+    S.Parity := spNone;
     S.StopBits := sb1;
     AssertEquals('ttyS9 115200 8N1', TSerialPortAccess(S).LogDescription);
   finally

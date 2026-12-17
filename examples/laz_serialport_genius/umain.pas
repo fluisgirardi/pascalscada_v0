@@ -286,11 +286,11 @@ begin
 
     case conf.ReadInteger('communication','parity',0) of
       1:
-        SerialPortDriver1.Paridade:=spOdd;
+        SerialPortDriver1.Parity:=spOdd;
       2:
-        SerialPortDriver1.Paridade:=spEven;
+        SerialPortDriver1.Parity:=spEven;
       else
-        SerialPortDriver1.Paridade:=spNone;
+        SerialPortDriver1.Parity:=spNone;
     end;
 
     case conf.ReadInteger('communication','baudrate',9600) of

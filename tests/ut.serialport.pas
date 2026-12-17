@@ -30,7 +30,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry, CommPort, commtypes, serialport,
-  testsupport.bytes, testsupport.fakeserial{$IFDEF UNIX}, termio{$ENDIF};
+  testsupport.bytes, testsupport.fakeserial, testsupport.streaming{$IFDEF UNIX}, termio{$ENDIF};
 
 type
 
@@ -98,6 +98,9 @@ type
     procedure APortWithNoNameIsMarkedIncomplete;
     procedure ANameWithNoNumberIsMarkedIncomplete;
     procedure TheIdentifierIsStableForTheSamePort;
+
+    //nomes antigos em forms salvos antes / old names in forms saved before
+    procedure AFormWithParidadeSetsTheParity;
   end;
 
   {$IFDEF UNIX}
@@ -198,7 +201,7 @@ begin
   //19200 8N1, que e' o que a maioria dos equipamentos usa
   AssertEquals('speed',      Ord(br19200), Ord(FPorta.BaudRate));
   AssertEquals('data bits',   Ord(db8),     Ord(FPorta.DataBits));
-  AssertEquals('parity',        Ord(spNone),  Ord(FPorta.Paridade));
+  AssertEquals('parity',        Ord(spNone),  Ord(FPorta.Parity));
   AssertEquals('stop bits',  Ord(sb1),     Ord(FPorta.StopBits));
 end;
 
@@ -375,6 +378,15 @@ end;
 
 const
   DRIVER_DE_TESTE = 91;
+
+procedure TTestSerialPort.AFormWithParidadeSetsTheParity;
+begin
+  //Paridade was the name of Parity
+  LoadFromFormText(FPorta, 'object Porta: TSerialProbe'+LineEnding+
+                           '  Paridade = spEven'+LineEnding+
+                           'end'+LineEnding);
+  AssertEquals('parity', Ord(spEven), Ord(FPorta.Parity));
+end;
 
 procedure TTestSerialPortOverADevice.SetUp;
 begin

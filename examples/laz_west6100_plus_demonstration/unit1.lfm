@@ -285,7 +285,7 @@ object Form1: TForm1
     Timeout = 100
     BaudRate = br9600
     DataBits = db7
-    Paridade = spEven
+    Parity = spEven
     Left = 84
     Top = 79
   end

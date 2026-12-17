@@ -47,7 +47,7 @@ object Form1: TForm1
   end
   object SerialPortDriver1: TSerialPortDriver
     Timeout = 100
-    Paridade = spEven
+    Parity = spEven
     left = 8
     top = 8
   end

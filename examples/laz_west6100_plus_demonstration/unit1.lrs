@@ -79,7 +79,7 @@ LazarusResources.Add('TForm1','FORMDATA',[
   +'PLCTagNumber1'#12'CaptionFalse'#6#6'dsfsdf'#11'CaptionTrue'#6#6'sdfdsf'#13
   +'CaptionGrayed'#6#4'fdsf'#9'ValueTrue'#5#0#0#0#0#0#0#0#128#1'@'#15'WriteFals'
   +'eValue'#8#0#0#17'TSerialPortDriver'#17'SerialPortDriver1'#6'DevDir'#6#5'/de'
-  +'v/'#7'Timeout'#2'd'#8'BaudRate'#7#6'br9600'#8'DataBits'#7#3'db7'#8'Paridade'
+  +'v/'#7'Timeout'#2'd'#8'BaudRate'#7#6'br9600'#8'DataBits'#7#3'db7'#6'Parity'
   +#7#6'spEven'#4'Left'#2'T'#3'Top'#2'O'#0#0#16'TWestASCIIDriver'#16'WestASCIID'
   +'river1'#17'CommunicationPort'#7#17'SerialPortDriver1'#8'ReadOnly'#8#4'Left'
   +#2'x'#3'Top'#2'O'#0#0#13'TPLCTagNumber'#13'PLCTagNumber1'#7'TagGUID'#6'&{4B0'

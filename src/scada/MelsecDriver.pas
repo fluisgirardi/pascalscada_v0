@@ -93,12 +93,14 @@ type
     PRegisters_D_MaxHole:Cardinal;
     PRegisters_SD_MaxHole:Cardinal;
 
-    FSerieCLP : TSeriesCLP;
+    FPLCSeries : TSeriesCLP;
 
     PInternalDelayBetweenCmds:Cardinal;
     PMelsecPLC:array of TMelsecPLC;
     function  GetTagProperts(TagObj:TTag; var Station, Address, Size, RegType, ScanTime:LongInt):Boolean;
-    procedure SetSerieCLP(NewSerieCLP:TSeriesCLP);
+    procedure SetPLCSeries(NewPLCSeries:TSeriesCLP);
+    //SerieCLP, the former name of PLCSeries, in a form saved before the rename
+    procedure ReadSerieCLP(Reader:TReader);
 
     procedure SetOutput_M_MaxHole(v:Cardinal);
     procedure SetOutput_SM_MaxHole(v:Cardinal);
@@ -139,7 +141,9 @@ type
     property Register_D_MaxHole:Cardinal read PRegisters_D_MaxHole write SetRegister_D_MaxHole default 10;
     property Register_SD_MaxHole:Cardinal read PRegisters_SD_MaxHole write SetRegister_SD_MaxHole default 10;
 
-    property SerieCLP:TSeriesCLP read FSerieCLP write SetSerieCLP default Serie_Q_L;
+    property PLCSeries:TSeriesCLP read FPLCSeries write SetPLCSeries default Serie_Q_L;
+    {: @exclude }
+    procedure DefineProperties(Filer:TFiler); override;
 
     property ReadOnly;
 
@@ -157,7 +161,7 @@ type
 
 implementation
 
-uses pascalScadaMTPCPU;
+uses pascalScadaMTPCPU, TypInfo;
 
 procedure TMelsecDriver.BuildTagRec(plc, func, startaddress, size: LongInt;
   var tr: TTagRec);
@@ -1094,9 +1098,24 @@ begin
     PMelsecPLC[plc].Registers_SD.MaxHole := v;
 end;
 
-procedure TMelsecDriver.SetSerieCLP(NewSerieCLP: TSeriesCLP);
+procedure TMelsecDriver.SetPLCSeries(NewPLCSeries: TSeriesCLP);
 begin
-  FSerieCLP := NewSerieCLP;
+  FPLCSeries := NewPLCSeries;
+end;
+
+procedure TMelsecDriver.DefineProperties(Filer:TFiler);
+begin
+  inherited DefineProperties(Filer);
+  Filer.DefineProperty('SerieCLP', @ReadSerieCLP, nil, false);
+end;
+
+procedure TMelsecDriver.ReadSerieCLP(Reader:TReader);
+var
+  v:LongInt;
+begin
+  v:=GetEnumValue(TypeInfo(TSeriesCLP), Reader.ReadIdent);
+  if v>=0 then
+    PLCSeries:=TSeriesCLP(v);
 end;
 
 function TMelsecDriver.SizeOfTag(aTag: TTag; isWrite: Boolean;

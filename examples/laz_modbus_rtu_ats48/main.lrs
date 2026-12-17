@@ -13,7 +13,7 @@ LazarusResources.Add('TForm1','FORMDATA',[
   +'TabOrder'#2#1#0#0#7'TButton'#7'Button2'#4'Left'#3'x'#1#6'Height'#2#25#3'Top'
   +#2#11#5'Width'#2'k'#7'Caption'#6#17'Switch Off ATS-48'#7'OnClick'#7#12'Butto'
   +'n2Click'#8'TabOrder'#2#2#0#0#17'TSerialPortDriver'#17'SerialPortDriver1'#7
-  +'Timeout'#2'd'#8'Paridade'#7#6'spEven'#4'left'#2#8#3'top'#2#8#0#0#16'TModBus'
+  +'Timeout'#2'd'#6'Parity'#7#6'spEven'#4'left'#2#8#3'top'#2#8#0#0#16'TModBus'
   +'RTUDriver'#19'ModBusMasterDriver1'#17'CommunicationPort'#7#17'SerialPortDri'
   +'ver1'#4'left'#2'('#3'top'#2#8#0#0#13'TPLCTagNumber'#8'ATS48CMD'#7'TagGUID'#6
   +'&{724F91B6-8419-4777-8144-473E16B8318F}'#17'OnValueChangeLast'#7#22'ATS48St'

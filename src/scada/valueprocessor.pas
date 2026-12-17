@@ -384,6 +384,11 @@ type
     FTags:array of TPLCTag;
     function  GetScaleQueue:TScaleQueue;
     procedure SetScaleQueue(ScaleQueue:TScaleQueue);
+    //Escalas, the former name of ScalesQueue, in a form saved before it was dropped
+    procedure ReadEscalas(Reader:TReader);
+  protected
+    //: @exclude
+    procedure DefineProperties(Filer:TFiler); override;
   public
     //: @exclude
     constructor Create(AOwner:TComponent); override;
@@ -401,7 +406,6 @@ type
     {$ELSE}
     //: Collection of scale processors.
     {$ENDIF}
-    property Escalas:TScaleQueue read GetScaleQueue write SetScaleQueue stored false; // to be removed after 1.0
     property ScalesQueue:TScaleQueue read GetScaleQueue write SetScaleQueue stored true;
   end;
     
@@ -525,6 +529,18 @@ end;
 ////////////////////////////////////////////////////////////////////////////////
 // TPIPE implementation
 ////////////////////////////////////////////////////////////////////////////////
+
+procedure TScalesQueue.DefineProperties(Filer:TFiler);
+begin
+  inherited DefineProperties(Filer);
+  Filer.DefineProperty('Escalas', @ReadEscalas, nil, false);
+end;
+
+procedure TScalesQueue.ReadEscalas(Reader:TReader);
+begin
+  Reader.CheckValue(vaCollection);
+  Reader.ReadCollection(FScaleQueue);
+end;
 
 constructor TScalesQueue.Create(AOwner:TComponent);
 begin

@@ -22,6 +22,7 @@ uses
   //casos de teste / test cases
   //apoio aos testes / test support
   testsupport.faketag,
+  testsupport.streaming,
   testsupport.httpstub,
   testsupport.logcollector,
   //casos de teste / test cases

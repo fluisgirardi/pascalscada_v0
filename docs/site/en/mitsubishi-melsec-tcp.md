@@ -30,7 +30,7 @@ Write the parameters and reset the CPU. Each configured connection serves one cl
 | `ReadSomethingAlways` | `True` | Reads some tag every cycle even when not needed, keeping the connection alive. |
 | `Output_M_MaxHole`, `Output_SM_MaxHole`, `Output_L_MaxHole`, `Output_F_MaxHole`, `Output_V_MaxHole`, `Output_X_MaxHole`, `Output_Y_MaxHole`, `Output_B_MaxHole` | 10 | For each relay area, how many **unmapped** addresses the driver tolerates between two tags and still reads them in one request. |
 | `Register_D_MaxHole`, `Register_SD_MaxHole` | 10 | The same for the register areas. |
-| `SerieCLP` | `Serie_Q_L` | Reserved for differences between series; the current TCP driver does not use it — leave the default. |
+| `PLCSeries` | `Serie_Q_L` | Reserved for differences between series; the current TCP driver does not use it — leave the default. |
 
 The driver groups neighbouring tags of the same area into one request (up to 10 devices per block). A "hole" wider than `*_MaxHole` between two tags produces two requests. If you have D100 and D125 and nothing in between, reading both at once (`MaxHole ≥ 25`) costs a single message.
 

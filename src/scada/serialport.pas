@@ -217,6 +217,10 @@ type
     procedure SetActive(v: Boolean); override;
     {: @exclude }
     procedure Loaded; override;
+    {: @exclude }
+    procedure DefineProperties(Filer:TFiler); override;
+    //Paridade, the former name of Parity, in a form saved before the rename
+    procedure ReadParidade(Reader:TReader);
   public
     {: @exclude }
     procedure ClearALLBuffers; override;
@@ -336,7 +340,7 @@ type
     @seealso(TSerialParity)
     }
     {$ENDIF}
-    property Paridade:TSerialParity read PParity write SetParity stored true default spNone;
+    property Parity:TSerialParity read PParity write SetParity stored true default spNone;
 
     {$IFDEF PORTUGUES}
     {:
@@ -1357,6 +1361,21 @@ begin
   inherited Loaded;
   COMPort:=PPortNameLoaded;
   SetActive(PActivatedOnLoad);
+end;
+
+procedure TSerialPortDriver.DefineProperties(Filer:TFiler);
+begin
+  inherited DefineProperties(Filer);
+  Filer.DefineProperty('Paridade', @ReadParidade, nil, false);
+end;
+
+procedure TSerialPortDriver.ReadParidade(Reader:TReader);
+var
+  v:LongInt;
+begin
+  v:=GetEnumValue(TypeInfo(TSerialParity), Reader.ReadIdent);
+  if v>=0 then
+    Parity:=TSerialParity(v);
 end;
 
 procedure TSerialPortDriver.RenewHandle;

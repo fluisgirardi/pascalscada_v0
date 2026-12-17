@@ -47,7 +47,7 @@ begin
   SerialPortDriver1.BaudRate:=br19200;  //troque conforme necessário
   SerialPortDriver1.StopBits:=sb1;      //troque conforme necessário
   SerialPortDriver1.DataBits:=db8;      //troque conforme necessário
-  SerialPortDriver1.Paridade:=spEven;   //troque conforme necessário
+  SerialPortDriver1.Parity:=spEven;   //troque conforme necessário
   SerialPortDriver1.Timeout:=0;         //deixe zero para não ficar esperando...
   //para registrar o trafego da porta, use um TpSCADALogger com uma regra lcComm/llTrace
 

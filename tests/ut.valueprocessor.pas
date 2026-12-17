@@ -35,7 +35,7 @@ unit ut.valueprocessor;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, ValueProcessor;
+  Classes, SysUtils, fpcunit, testregistry, ValueProcessor, testsupport.streaming;
 
 type
 
@@ -80,6 +80,9 @@ type
     procedure ChangingTheScaleOfTheItem;
     procedure ClearingTheScaleOfTheItem;
     procedure TheQueueCannotPointAtItsOwnOwner;
+
+    //nomes antigos em forms salvos antes / old names in forms saved before
+    procedure AFormWithEscalasFillsTheQueue;
   end;
 
 implementation
@@ -218,6 +221,19 @@ begin
   end;
 
   AssertTrue('the queue itself must be refused', recusou);
+end;
+
+procedure TTestValueProcessor.AFormWithEscalasFillsTheQueue;
+begin
+  //Escalas was a second name of ScalesQueue
+  LoadFromFormText(FFila, 'object Fila: TScalesQueue'+LineEnding+
+                          '  Escalas = <'+LineEnding+
+                          '    item'+LineEnding+
+                          '    end'+LineEnding+
+                          '    item'+LineEnding+
+                          '    end>'+LineEnding+
+                          'end'+LineEnding);
+  AssertEquals('the items', 2, FFila.ScalesQueue.Count);
 end;
 
 initialization

@@ -87,7 +87,7 @@ begin
           inifile.WriteInteger('Serial','StopBits',2);
     end;
 
-    case SerialPortDriver1.Paridade of
+    case SerialPortDriver1.Parity of
       spNone:
           inifile.WriteInteger('Serial','Parity',0);
       spOdd:
@@ -145,10 +145,10 @@ begin
     end;
 
     case inifile.ReadInteger('Serial','Parity',0) of
-      1: SerialPortDriver1.Paridade := spOdd;
-      2: SerialPortDriver1.Paridade := spEven;
+      1: SerialPortDriver1.Parity := spOdd;
+      2: SerialPortDriver1.Parity := spEven;
       else
-         SerialPortDriver1.Paridade := spNone;
+         SerialPortDriver1.Parity := spNone;
     end;
 
     SerialPortDriver1.Timeout                 :=inifile.ReadInteger('Serial','Timeout',                 100);

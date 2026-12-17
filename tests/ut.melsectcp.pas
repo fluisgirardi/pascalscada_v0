@@ -36,8 +36,8 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry,
-  commtypes, Tag, ProtocolTypes, MelsecTCP,
-  testsupport.bytes, testsupport.protocol;
+  commtypes, Tag, ProtocolTypes, MelsecDriver, MelsecTCP,
+  testsupport.bytes, testsupport.protocol, testsupport.streaming;
 
 type
 
@@ -74,6 +74,9 @@ type
 
     //funcao desconhecida / unknown function
     procedure AnUnknownFunctionBuildsNoFrame;
+
+    //nomes antigos em forms salvos antes / old names in forms saved before
+    procedure AFormWithSerieCLPSetsThePLCSeries;
   end;
 
 implementation
@@ -226,6 +229,22 @@ begin
 
   AssertEquals('empty frame', 0, Length(quadro));
   AssertEquals('nothing to receive', 0, len);
+end;
+
+procedure TTestMelsecTCP.AFormWithSerieCLPSetsThePLCSeries;
+var
+  drv:TMelsecTCPDriver;
+begin
+  //SerieCLP was the name of PLCSeries
+  drv:=TMelsecTCPDriver.Create(nil);
+  try
+    LoadFromFormText(drv, 'object Melsec: TMelsecTCPDriver'+LineEnding+
+                          '  SerieCLP = Serie_IQR'+LineEnding+
+                          'end'+LineEnding);
+    AssertTrue('the series', drv.PLCSeries=Serie_IQR);
+  finally
+    drv.Free;
+  end;
 end;
 
 initialization

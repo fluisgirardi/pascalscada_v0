@@ -14,7 +14,7 @@ object Form1: TForm1
     Width = 170
     BorderColorPLCTag = BorderTag1
     BackgroundColorPLCTag = BackgroundTag1
-    BandejaTextPLCTag = CaptionTag
+    TextPLCTag = CaptionTag
     OnConvertDintToColor = HMIBandeja1ConvertDintToColor
     BevelWidth = 5
     Font.Color = clWhite
