@@ -108,8 +108,7 @@ constructor TTimerEntry.Create(Interval: LongWord; aCallBack: TNotifyEvent);
 begin
   inherited Create;
   FInterval:=Interval;
-  FID:=TimerCount;
-  Inc(TimerCount);
+  FID:=InterLockedIncrement(TimerCount)-1;
   SetLength(FCallbackList, 0);
   FTimer:=TTimer.Create(nil);
   FTimer.Interval := Interval;

@@ -328,6 +328,9 @@ var
   SSLLib, CryptoLib:TLibHandle;
   RefCount:Integer;
   LoadError:String;
+  //every connection loads and releases the libraries from its own scan thread: without it two
+  //of them lost a count between them and the libraries went away under a live TLS session
+  LoadCS:TRTLCriticalSection;
 
 {$IFDEF WINDOWS}
 const
@@ -339,9 +342,16 @@ const
   SSLNames:array[0..2] of String = ('libssl.3.dylib','libssl.1.1.dylib','libssl.dylib');
   CryptoNames:array[0..2] of String = ('libcrypto.3.dylib','libcrypto.1.1.dylib','libcrypto.dylib');
   {$ELSE}
+    {$IFDEF ANDROID}
+const
+  { Bundled in the APK as libssl.so / libcrypto.so (no SONAME version). }
+  SSLNames:array[0..3] of String = ('libssl.so','libssl.so.3','libssl.so.1.1','ssl');
+  CryptoNames:array[0..3] of String = ('libcrypto.so','libcrypto.so.3','libcrypto.so.1.1','crypto');
+    {$ELSE}
 const
   SSLNames:array[0..2] of String = ('libssl.so.3','libssl.so.1.1','libssl.so');
   CryptoNames:array[0..2] of String = ('libcrypto.so.3','libcrypto.so.1.1','libcrypto.so');
+    {$ENDIF}
   {$ENDIF}
 {$ENDIF}
 
@@ -363,7 +373,7 @@ begin
     Missing := AName;
 end;
 
-function S7PlusSSLLoad:Boolean;
+function DoSSLLoad:Boolean;
 var
   Missing:String;
 begin
@@ -374,11 +384,18 @@ begin
   end;
 
   Missing := '';
+{$IFDEF ANDROID}
+  { libssl SONAME depends on libcrypto — load crypto first on Android. }
+  CryptoLib := TryLoad(CryptoNames);
+  SSLLib    := TryLoad(SSLNames);
+  if CryptoLib=NilHandle then Missing := 'libcrypto';
+  if (Missing='') and (SSLLib=NilHandle) then Missing := 'libssl';
+{$ELSE}
   SSLLib    := TryLoad(SSLNames);
   CryptoLib := TryLoad(CryptoNames);
-
   if SSLLib=NilHandle then Missing := 'libssl';
   if (Missing='') and (CryptoLib=NilHandle) then Missing := 'libcrypto';
+{$ENDIF}
 
   if Missing<>'' then begin
     LoadError := 'Nao foi possivel carregar '+Missing+' (necessario para TLS/S7CommPlus V2+).';
@@ -484,7 +501,17 @@ begin
   Result := true;
 end;
 
-procedure S7PlusSSLUnload;
+function S7PlusSSLLoad:Boolean;
+begin
+  EnterCriticalSection(LoadCS);
+  try
+    Result := DoSSLLoad;
+  finally
+    LeaveCriticalSection(LoadCS);
+  end;
+end;
+
+procedure DoSSLUnload;
 begin
   if RefCount<=0 then exit;
   Dec(RefCount);
@@ -494,14 +521,34 @@ begin
   end;
 end;
 
+procedure S7PlusSSLUnload;
+begin
+  EnterCriticalSection(LoadCS);
+  try
+    DoSSLUnload;
+  finally
+    LeaveCriticalSection(LoadCS);
+  end;
+end;
+
 function S7PlusSSLLoaded:Boolean;
 begin
-  Result := (RefCount>0) and (SSLLib<>NilHandle) and (CryptoLib<>NilHandle) and (LoadError='');
+  EnterCriticalSection(LoadCS);
+  try
+    Result := (RefCount>0) and (SSLLib<>NilHandle) and (CryptoLib<>NilHandle) and (LoadError='');
+  finally
+    LeaveCriticalSection(LoadCS);
+  end;
 end;
 
 function S7PlusSSLLoadError:String;
 begin
-  Result := LoadError;
+  EnterCriticalSection(LoadCS);
+  try
+    Result := LoadError;
+  finally
+    LeaveCriticalSection(LoadCS);
+  end;
 end;
 
 function S7PlusBIOCtrlPending(b:PBIO):clong;
@@ -945,6 +992,7 @@ begin
 end;
 
 initialization
+  InitCriticalSection(LoadCS);
   RefCount := 0;
   SSLLib := NilHandle;
   CryptoLib := NilHandle;
@@ -952,4 +1000,5 @@ initialization
 finalization
   while RefCount>0 do
     S7PlusSSLUnload;
+  DoneCriticalSection(LoadCS);
 end.

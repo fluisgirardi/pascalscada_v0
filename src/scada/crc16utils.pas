@@ -619,15 +619,15 @@ end;
 // Reflect8 via lookup table (fast)
 // ---------------------------------------------------------
 var
+  //filled once, in the initialization below, and only read after it (filled on first use,
+  //a thread could see the flag set before the table on a weakly ordered CPU, as ARM)
   Reflect8Table: array[0..255] of Byte;
-  Reflect8Table_Inited: Boolean = False;
 
 procedure Init_Reflect8Table;
 var
   i, bit: Integer;
   b, r: Byte;
 begin
-  if Reflect8Table_Inited then Exit;
   for i := 0 to 255 do
   begin
     b := Byte(i);
@@ -637,14 +637,10 @@ begin
         r := r or (1 shl (7 - bit));
     Reflect8Table[i] := r;
   end;
-  Reflect8Table_Inited := True;
 end;
 
 function Reflect8(b: Byte): Byte;
 begin
-  // garante tabela inicializada (chamada barata após init)
-  if not Reflect8Table_Inited then
-    Init_Reflect8Table;
   Result := Reflect8Table[b];
 end;
 
@@ -715,6 +711,9 @@ begin
 
   Result := crc xor XorOut;
 end;
+
+initialization
+  Init_Reflect8Table;
 
 end.
  

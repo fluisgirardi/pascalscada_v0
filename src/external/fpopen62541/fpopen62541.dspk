@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG>
+  <Platforms>
+    <Targets>
+      <web-js Enabled="False"/>
+      <web-wasm Enabled="False"/>
+    </Targets>
+  </Platforms>
+  <Converter Disabled="web-js,web-wasm" Analyzed="True"/>
+  <Repository Type="Local"/>
+</CONFIG>

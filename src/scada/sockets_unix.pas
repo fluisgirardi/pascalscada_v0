@@ -150,10 +150,17 @@ begin
     exit;
   end;
 
+{$IFDEF ANDROID}
+  if mode=MODE_NONBLOCKING then
+    oldflags := oldflags or O_NONBLOCK
+  else
+    oldflags := oldflags and (not O_NONBLOCK);
+{$ELSE}
   if mode=MODE_NONBLOCKING then
     oldflags := oldflags or O_NONBLOCK
   else
     oldflags := oldflags xor O_NONBLOCK;
+{$ENDIF}
 
   Result:= FpFcntl(fd, F_SETFL, oldflags);
 end;
@@ -162,11 +169,23 @@ function connect_with_timeout(sock:Tsocket; address:PSockAddr; address_len:t_soc
 var
   sel:tpollfd;
   mode:LongInt;
+{$IFDEF ANDROID}
+  Err: cint;
+  ErrLen: TSockLen;
+  InProgress: Boolean;
+{$ENDIF}
 begin
   Result:=0;
 
   if fpconnect(sock, address, address_len) <> 0 then begin
+{$IFDEF ANDROID}
+    { Bionic: nonblock connect often returns -1 with errno 0 instead of EINPROGRESS. }
+    Err := fpGetErrno;
+    InProgress := (Err = 0) or (Err = ESysEINPROGRESS) or (Err = ESysEWOULDBLOCK) or (Err = ESysEALREADY);
+    if InProgress then begin
+{$ELSE}
     if fpGetErrno = ESysEINPROGRESS then begin
+{$ENDIF}
 
       sel.fd:=sock;
       sel.events:=POLLIN or POLLPRI or POLLOUT;
@@ -177,8 +196,19 @@ begin
       if (mode > 0) then begin
         if ((sel.revents and POLLERR)=POLLERR) or ((sel.revents and POLLHUP)=POLLHUP) or ((sel.revents and POLLNVAL)=POLLNVAL) then
           Result:=-1  //error
+{$IFDEF ANDROID}
+        else begin
+          Err := 0;
+          ErrLen := SizeOf(Err);
+          if (fpGetSockOpt(sock, SOL_SOCKET, SO_ERROR, @Err, @ErrLen) <> 0) or (Err <> 0) then
+            Result:=-1
+          else
+            Result:=0;  //connection is fine.
+        end;
+{$ELSE}
         else
           Result:=0;  //connection is fine.
+{$ENDIF}
       end else begin
         if mode=0 then
           Result:=-2  //timeout?
@@ -216,6 +246,23 @@ var
   sel:tpollfd;
   mode:LongInt;
 begin
+{$IFDEF ANDROID}
+  { Like toybox nc: blocking recv, no MSG_NOSIGNAL (can EINVAL on Bionic).
+    Do NOT poll-first — FpPoll(POLLIN) has returned 0 immediately here while
+    the PLC COTP CC was still in flight; SO_RCVTIMEO enforces FTimeout. }
+  if timeout < 0 then begin
+    Result := -1;
+    exit;
+  end;
+  Result := fprecv(sock, buf, len, flags);
+  if Result < 0 then begin
+    { EWOULDBLOCK = EAGAIN — do not list both (duplicate set element). }
+    if fpGetErrno in [ESysEINTR, ESysEAGAIN, ESysETIMEDOUT] then
+      Result := -2
+    else
+      Result := -1;
+  end;
+{$ELSE}
   Result:=fprecv(sock, buf, len, flags or msg_nosignal);
 
   if  Result < 0 then begin
@@ -239,13 +286,38 @@ begin
     end else
       Result := -1;
   end;
+{$ENDIF}
 end;
 
 function socket_send(sock:Tsocket; buf:PByte; len: Cardinal; flags, timeout: LongInt):LongInt;
 var
   sel:tpollfd;
   mode:LongInt;
+{$IFDEF ANDROID}
+  SendFlags: LongInt;
+{$ENDIF}
 begin
+{$IFDEF ANDROID}
+  SendFlags := flags or MSG_NOSIGNAL;
+  Result := fpsend(sock, buf, len, SendFlags);
+  if Result < 0 then begin
+    if fpGetErrno in [ESysEINTR, ESysEAGAIN, ESysETIMEDOUT] then begin
+      sel.fd := sock;
+      sel.events := POLLOUT;
+      mode := FpPoll(@sel, 1, timeout);
+      if mode > 0 then begin
+        if ((sel.revents and POLLERR)=POLLERR) or ((sel.revents and POLLHUP)=POLLHUP) or ((sel.revents and POLLNVAL)=POLLNVAL) then
+          Result := -1
+        else
+          Result := fpsend(sock, buf, len, SendFlags);
+      end else if mode = 0 then
+        Result := -2
+      else
+        Result := -1;
+    end else
+      Result := -1;
+  end;
+{$ELSE}
   Result:=fpsend(sock, buf, len, flags or msg_nosignal);
 
   if Result < 0 then begin
@@ -269,6 +341,7 @@ begin
     end else
       Result := -1;
   end;
+{$ENDIF}
 end;
 
 function CheckConnection(var CommResult: TIOResult; var incRetries: Boolean;
@@ -331,6 +404,17 @@ begin
       Result:=false;
       exit;
     end;
+
+{$IFDEF ANDROID}
+    { POLLOUT alone is normal on a connected socket. Peer-close is POLLIN+0 bytes.
+      Without this guard Android aborted COTP reads (received=0 / iorTimeOut). }
+    if ((sel.revents and POLLIN)=0) and ((sel.revents and POLLPRI)=0) then begin
+      Result:=true;
+      CommResult:=iorTimeOut;
+      incRetries:=true;
+      exit;
+    end;
+{$ENDIF}
 
     // now we check how many bytes are in receive buffer
     retval:=FpIOCtl(FSocket,FIONREAD,@nbytes);

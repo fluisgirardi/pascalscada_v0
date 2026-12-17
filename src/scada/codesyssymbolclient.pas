@@ -285,13 +285,13 @@ const
     $5D,$54,$68,$75,$88,$3F,$70,$68,$87,$44,$72,$2A,$98,$55,$62,$52);
 
 var
+  //filled once, in the initialization below, and only read after it (filled on first use,
+  //a thread could see the flag set before the table on a weakly ordered CPU, as ARM)
   CRC32Table:array[0..255] of LongWord;
-  CRC32Ready:Boolean = false;
 
 procedure InitCRC32;
 var i,j:LongInt; C:LongWord;
 begin
-  if CRC32Ready then exit;
   for i:=0 to 255 do begin
     C := LongWord(i);
     for j:=0 to 7 do
@@ -299,13 +299,11 @@ begin
       else C := C shr 1;
     CRC32Table[i] := C;
   end;
-  CRC32Ready := true;
 end;
 
 function CodesysCRC32(const Data:TBytes; Count:LongInt):LongWord;
 var i,n:LongInt;
 begin
-  InitCRC32;
   if Count>Length(Data) then Count := Length(Data);
   Result := $FFFFFFFF;
   for i:=0 to Count-1 do
@@ -1263,5 +1261,8 @@ begin
     FCS.Leave;
   end;
 end;
+
+initialization
+  InitCRC32;
 
 end.

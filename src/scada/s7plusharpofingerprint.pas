@@ -26,8 +26,10 @@ type
   TU16Array = array of Word;
 
 var
+  //filled once, in the initialization below, and only read after it: they were loaded on
+  //the first fingerprint, and two connections doing their first one at the same time both
+  //sized the same dynamic arrays at once
   Data1, Data2:array[0..NUM_MUTATIONS-1] of TU16Array;
-  DataLoaded:Boolean = false;
 
 function U32FromBytes(const B:TBytes; Off:Integer):Cardinal;
 begin
@@ -53,13 +55,6 @@ begin
   end;
 end;
 
-procedure EnsureDataLoaded;
-begin
-  if DataLoaded then exit;
-  LoadCollection(FPData1, Data1);
-  LoadCollection(FPData2, Data2);
-  DataLoaded := true;
-end;
 
 function PWVarMask(Value:Cardinal):Cardinal;
 begin
@@ -176,8 +171,6 @@ begin
   if Length(Challenge)<18 then
     raise Exception.Create('challenge must be at least 18 bytes');
 
-  EnsureDataLoaded;
-
   SetLength(SmallCtx, SMALL_CTX_LEN);
   FillChar(SmallCtx[0], SMALL_CTX_LEN, 0);
   for i:=0 to 46 do BigCtx[i] := U32FromBytes(FPBigContextInit, i*4);
@@ -191,5 +184,9 @@ begin
 
   FinalFingerprint(Destination, SmallCtx);
 end;
+
+initialization
+  LoadCollection(FPData1, Data1);
+  LoadCollection(FPData2, Data2);
 
 end.

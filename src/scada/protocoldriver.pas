@@ -1091,8 +1091,8 @@ begin
   PUpdatingMultipleTags:=0;
 
   FReadOnly:=0;
-  PDriverID := DriverCount;
-  Inc(DriverCount);
+  //atomic: a driver may be created outside the main thread, and two of them got one id
+  PDriverID := InterLockedIncrement(DriverCount)-1;
   PTags:=TTagList.Create;
 
   FProtocolReady:=true;

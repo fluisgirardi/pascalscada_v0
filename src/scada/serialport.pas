@@ -172,6 +172,9 @@ type
     ComTimeouts:COMMTIMEOUTS;
     POverlapped:TOverlapped;
     PPortHandle:THandle;
+    //the name last given to COMPort, even one that does not exist (Read and Write check it).
+    //It was a unit variable, so every serial port checked the name of the last one set.
+    PCOMPortSet:AnsiString;
     {$ELSE}
     LockOpen:Boolean;
     PPortHandle:TSerialHandle;
@@ -457,9 +460,6 @@ function CTL_CODE( DeviceType, Func, Method, Access:Cardinal):Cardinal;
 begin
   result := (((DeviceType) shl 16) or ((Access) shl 14) or ((Func) shl 2) or (Method));
 end;
-var
- // copia a porta COM ajustada no Serialport.pas (SetCOMPort)
- copiar_porta : ansistring;
 {$IFEND}
 
 
@@ -498,7 +498,7 @@ var
   tentativas:Cardinal;
 begin
   // somente se a porta com existe
-     if COMExist(copiar_porta) then
+     if COMExist(PCOMPortSet) then
      begin
           tentativas := 0;
 
@@ -587,7 +587,7 @@ var
   escritos:Cardinal;
 begin
   // somente se a porta com existe
-     if COMExist(copiar_porta) then
+     if COMExist(PCOMPortSet) then
      begin
           ResetEvent(POverlapped.hEvent);
           POverlapped.Offset := 0;
@@ -1013,7 +1013,7 @@ begin
     Exit;
   end;
   {$IF defined(WIN32) or defined(WIN64)}
-  copiar_porta := V;
+  PCOMPortSet := V;
   {$IFEND}
   if COMExist(v) then
     PPortName := v
