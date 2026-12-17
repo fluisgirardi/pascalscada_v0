@@ -80,7 +80,6 @@ type
   end;
 
 var
-  frmH5UTagBuilder: TfrmH5UTagBuilder;
   {: Last AutoShop CSV used in this IDE session; loaded automatically when the
      wizard is opened again. }
   H5ULastCSVFile: string = '';

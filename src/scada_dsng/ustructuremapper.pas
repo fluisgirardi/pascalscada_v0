@@ -69,9 +69,6 @@ type
     property StructItem[index:LongInt]:TS7TagItemEditor read GetStructItem;
   end;
 
-var
-  frmStructureEditor: TfrmStructureEditor;
-
 implementation
 
 uses Tag, ubitmapper, hsstrings;

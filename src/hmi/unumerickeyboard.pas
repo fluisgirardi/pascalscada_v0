@@ -59,9 +59,6 @@ type
     property Target:TWinControl read FTarget;
   end;
 
-var
-  psHMIfrmNumericKeyBoard: TpsHMIfrmNumericKeyBoard;
-
 implementation
 
 uses dateutils, InterfaceBase;

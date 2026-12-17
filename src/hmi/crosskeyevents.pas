@@ -214,9 +214,6 @@ type
   {$ENDIF}
   function CreateCrossKeyEvents(Target:TWinControl):TCrossKeyEvents;
 
-var
-  PSVK_BACK, PSVK_DECIMAL, PSVK_SUBTRACT:Byte;
-
 {$IF (not defined(FPC)) and (defined(WIN32) or defined(WIN64) or defined(WINDOWS))}
 const
   //Constantes e teclas ausentes.
@@ -1409,17 +1406,5 @@ begin
 
   raise exception.Create('No screen keyboard defined to this widgetset.');
 end;
-
-initialization
-
-{$IFDEF WINDOWS}
-PSVK_BACK     := 8;
-PSVK_DECIMAL  := Ord(DecimalSeparator);
-PSVK_SUBTRACT := Ord('-');
-{$ELSE}
-PSVK_BACK     := VK_BACK;
-PSVK_DECIMAL  := VK_DECIMAL;
-PSVK_SUBTRACT := VK_SUBTRACT;
-{$ENDIF}
 
 end.

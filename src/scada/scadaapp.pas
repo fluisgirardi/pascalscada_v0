@@ -31,9 +31,6 @@ type
     property DBConnection:TZConnection read PZConnection write SetDBConnection;
   end;
 
-var
-  FScadaAppMgr:TScadaApp;
-
 const
   LongIntFieldTypes = [ftSmallint, ftLongInt, ftWord, ftAutoInc, ftLargeint];
   StringFieldTypes  = [ftString, ftWideString];
@@ -289,7 +286,4 @@ begin
 
 end;
 
-
-initialization
-   FScadaAppMgr:=nil;
 end.

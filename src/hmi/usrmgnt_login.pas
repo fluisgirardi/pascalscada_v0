@@ -37,9 +37,6 @@ type
     property FocusControl:TFocusedControl read FFocusControl write FFocusControl;
   end;
 
-var
-  psHMIfrmUserAuthentication: TpsHMIfrmUserAuthentication;
-
 implementation
 
 {$IFDEF FPC}

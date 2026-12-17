@@ -15,7 +15,6 @@ type
   TTimerEntry = class(TObject)
   private
     FInterval:LongWord;
-    FID:LongInt;
     FTimer:TTimer;
     FCallbackList:TCallbackList;
     function  IndexOfCallback(const aCallBack:TNotifyEvent):Integer;
@@ -101,14 +100,10 @@ begin
       end;
 end;
 
-var
-  TimerCount:Integer = 0;
-
 constructor TTimerEntry.Create(Interval: LongWord; aCallBack: TNotifyEvent);
 begin
   inherited Create;
   FInterval:=Interval;
-  FID:=InterLockedIncrement(TimerCount)-1;
   SetLength(FCallbackList, 0);
   FTimer:=TTimer.Create(nil);
   FTimer.Interval := Interval;

@@ -119,10 +119,6 @@ type
     property SerialNumber:String read GetSN write SetSN;
   end;
 
-var
-  //kept for compatibility, the table lives in sycreader_keydecoder.
-  map:array[0..511] of char absolute sycreader_keydecoder.map;
-
 procedure Register;
 
 implementation

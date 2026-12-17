@@ -171,9 +171,6 @@ type
     property Target:TWinControl read FTarget;
   end; 
 
-var
-  psHMIfrmAlphaKeyboard: TpsHMIfrmAlphaKeyboard;
-
 implementation
 
 uses strutils, dateutils,

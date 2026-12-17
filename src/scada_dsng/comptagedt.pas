@@ -21,9 +21,6 @@ type
     property Value:PtrInt read fValue;
   end;
 
-var
-  frmTComponentTagEditor: TfrmTComponentTagEditor;
-
 implementation
 
 {$R *.lfm}

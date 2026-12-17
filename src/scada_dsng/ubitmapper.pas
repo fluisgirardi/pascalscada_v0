@@ -39,9 +39,6 @@ type
     { Public declarations }
   end;
 
-var
-  frmBitMapper: TfrmBitMapper;
-
 implementation
 
 {$IFNDEF FPC}

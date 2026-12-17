@@ -289,9 +289,6 @@ type
     property EndOffset:LongInt read GetEndOffset;
   end;
 
-var
-  frmS7TagBuilder: TfrmS7TagBuilder;
-
 implementation
 
 uses ubitmapper, hsstrings;

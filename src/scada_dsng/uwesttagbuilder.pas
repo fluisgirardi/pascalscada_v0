@@ -51,9 +51,6 @@ type
     destructor Destroy; override;
   end;
 
-var
-  WestTagBuilder: TWestTagBuilder;
-
 implementation
 
 {$IFNDEF FPC}

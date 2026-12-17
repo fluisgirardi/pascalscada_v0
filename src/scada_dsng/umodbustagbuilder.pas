@@ -106,9 +106,6 @@ type
     procedure AfterConstruction; override;
   end;
 
-var
-  frmModbusTagBuilder: TfrmModbusTagBuilder;
-
 implementation
 
 uses hsstrings;

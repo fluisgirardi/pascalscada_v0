@@ -33,9 +33,6 @@ type
     procedure Button1Click(Sender: TObject);
   end;
 
-var
-  frmMapElements: TfrmMapElements;
-
 implementation
 
 uses hsstrings;

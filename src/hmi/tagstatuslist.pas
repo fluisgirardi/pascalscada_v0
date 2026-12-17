@@ -22,9 +22,6 @@ type
 
   end;
 
-var
-  frmTagStatusList: TfrmTagStatusList;
-
 procedure ShowTagStatusList(const aProtocol:TProtocolDriver);
 
 implementation
