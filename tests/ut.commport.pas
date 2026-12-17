@@ -52,11 +52,9 @@ type
     FPacoteRecebido:TIOPacket;
     FErrosDeLeitura, FErrosDeEscrita, FDesconexoes:LongInt;
     FUltimoErro:TIOResult;
-    FArquivoDeLog:String;
     procedure CountReadError(Error:TIOResult);
     procedure CountWriteError(Error:TIOResult);
     procedure CountDisconnection(Sender:TObject);
-    function  LogContents:String;
     procedure CountOpened(Sender:TObject);
     procedure CountOpenError(Sender:TObject);
     procedure CountClosed(Sender:TObject);
@@ -121,11 +119,6 @@ type
     procedure BytesAddUpAcrossCommands;
     procedure ACommandThatDidNotHappenCountsNoBytes;
 
-    //ultimo quadro, para diagnostico / last frame, for diagnostics
-    procedure TheLastFrameIsKeptInHex;
-    procedure TheLastFrameDoesNotMixInEarlierCommands;
-    procedure TheLastFrameSentFollowsAPureWrite;
-
     //limpeza de buffers / buffer clearing
     procedure FlushingTheBuffersReachesTheConcretePort;
     procedure FlushingOnFailureIsOnByDefault;
@@ -139,12 +132,8 @@ type
     procedure AnExclusivePortDoesNotOpenAtDesignTime;
     procedure ANonExclusivePortOpensAtDesignTime;
 
-    //registro do trafego em arquivo / traffic log file
-    procedure TurningLoggingOnCreatesTheFile;
-    procedure EveryCommandLeavesALineInTheLog;
-    procedure LoggingOffWritesNothing;
-    procedure ChangingFileWithLoggingOn;
-    procedure ADestroyedPortWithLoggingOnClosesTheFile;
+    //o registro de trafego em arquivo saiu (o logger cobre) / the traffic log file is gone
+    procedure AFormWithTheOldLogPropertiesStillLoads;
   end;
 
 implementation
@@ -163,15 +152,11 @@ begin
   FChamadas:=0;
   FErrosDeLeitura:=0; FErrosDeEscrita:=0; FDesconexoes:=0;
   FUltimoErro:=iorNone;
-  FArquivoDeLog:=GetTempDir+'pascalscada_log_teste.txt';
-  if FileExists(FArquivoDeLog) then DeleteFile(FArquivoDeLog);
 end;
 
 procedure TTestCommPort.TearDown;
 begin
   FreeAndNil(FPorta);
-  if (FArquivoDeLog<>'') and FileExists(FArquivoDeLog) then
-    DeleteFile(FArquivoDeLog);
 end;
 
 procedure TTestCommPort.CountOpened(Sender:TObject);      begin inc(FAberta);      end;
@@ -587,22 +572,6 @@ begin
   inc(FDesconexoes);
 end;
 
-function TTestCommPort.LogContents:String;
-var
-  arq:TStringList;
-begin
-  Result:='';
-  if (FArquivoDeLog='') or (not FileExists(FArquivoDeLog)) then exit;
-
-  arq:=TStringList.Create;
-  try
-    arq.LoadFromFile(FArquivoDeLog);
-    Result:=arq.Text;
-  finally
-    arq.Free;
-  end;
-end;
-
 procedure TTestCommPort.TheCountersStartAtZero;
 begin
   AssertEquals('received',   0, FPorta.RXBytes);
@@ -635,51 +604,6 @@ begin
 
   AssertEquals('transmitted', 0, FPorta.TXBytes);
   AssertEquals('received',    0, FPorta.RXBytes);
-end;
-
-procedure TTestCommPort.TheLastFrameIsKeptInHex;
-var
-  pkg:TIOPacket;
-begin
-  //as duas propriedades existem para a interface grafica mostrar o que passou
-  //pelo fio no ultimo comando
-  FPorta.Active:=true;
-  FPorta.QueueResponse(BytesOf('AA BB'));
-  FPorta.IOCommandSync(iocWriteRead, 2, BytesOf('01 02'), 2, DRIVER_A, 0, @pkg);
-
-  AssertEquals('sent',  '01 02 ', FPorta.Traffic_send);
-  AssertEquals('received', 'AA BB ', FPorta.Traffic_receiver);
-end;
-
-procedure TTestCommPort.TheLastFrameDoesNotMixInEarlierCommands;
-var
-  pkg:TIOPacket;
-begin
-  //uma leitura pura e depois um escreve-le: o que se ve tem que ser o quadro
-  //do ultimo comando, nao os dois emendados
-  FPorta.Active:=true;
-  FPorta.QueueResponse(BytesOf('11 22'));
-  FPorta.QueueResponse(BytesOf('AA BB'));
-
-  FPorta.IOCommandSync(iocRead, 0, nil, 2, DRIVER_A, 0, @pkg);
-  FPorta.IOCommandSync(iocWriteRead, 2, BytesOf('01 02'), 2, DRIVER_A, 0, @pkg);
-
-  AssertEquals('received on the last command', 'AA BB ', FPorta.Traffic_receiver);
-end;
-
-procedure TTestCommPort.TheLastFrameSentFollowsAPureWrite;
-var
-  pkg:TIOPacket;
-begin
-  //uma escrita pura tambem poe bytes no fio: o quadro enviado tem que ser o
-  //dela, e nao o do comando anterior
-  FPorta.Active:=true;
-  FPorta.QueueResponse(BytesOf('AA BB'));
-  FPorta.IOCommandSync(iocWriteRead, 2, BytesOf('01 02'), 2, DRIVER_A, 0, @pkg);
-
-  FPorta.IOCommandSync(iocWrite, 2, BytesOf('03 04'), 0, DRIVER_A, 0, @pkg);
-
-  AssertEquals('sent on a pure write', '03 04 ', FPorta.Traffic_send);
 end;
 
 procedure TTestCommPort.FlushingTheBuffersReachesTheConcretePort;
@@ -751,92 +675,33 @@ begin
   AssertTrue('really open', FPorta.ReallyActive);
 end;
 
-procedure TTestCommPort.TurningLoggingOnCreatesTheFile;
-begin
-  FPorta.LogFile:=FArquivoDeLog;
-  FPorta.LogIOActions:=true;
-
-  AssertTrue ('the file must exist', FileExists(FArquivoDeLog));
-  AssertTrue ('and logging stayed on', FPorta.LogIOActions);
-end;
-
-procedure TTestCommPort.EveryCommandLeavesALineInTheLog;
+procedure TTestCommPort.AFormWithTheOldLogPropertiesStillLoads;
+const
+  //a port as a form saved it while LogIOActions and LogFile existed
+  OldForm = 'object Porta: TFakeCommPort'+LineEnding+
+            '  LogIOActions = True'+LineEnding+
+            '  LogFile = ''/tmp/old.log'''+LineEnding+
+            '  ReadRetries = 7'+LineEnding+
+            'end'+LineEnding;
 var
-  pkg:TIOPacket;
+  Text, Bin:TMemoryStream;
+  S:AnsiString;
 begin
-  //e' por aqui que se captura o trafego de um equipamento de verdade para
-  //depois alimentar os testes de decodificacao
-  FPorta.LogFile:=FArquivoDeLog;
-  FPorta.LogIOActions:=true;
-  FPorta.Active:=true;
-  FPorta.QueueResponse(BytesOf('AA BB'));
-
-  FPorta.IOCommandSync(iocWriteRead, 2, BytesOf('01 02'), 2, DRIVER_A, 0, @pkg);
-  FPorta.LogIOActions:=false;
-
-  AssertTrue('what was written is in the log', Pos('01 02', LogContents)>0);
-  AssertTrue('what was read too',              Pos('AA BB', LogContents)>0);
-end;
-
-procedure TTestCommPort.LoggingOffWritesNothing;
-var
-  pkg:TIOPacket;
-begin
-  FPorta.LogFile:=FArquivoDeLog;
-  FPorta.Active:=true;
-  FPorta.QueueResponse(BytesOf('AA BB'));
-
-  FPorta.IOCommandSync(iocWriteRead, 2, BytesOf('01 02'), 2, DRIVER_A, 0, @pkg);
-
-  AssertFalse('with logging off there is no file either', FileExists(FArquivoDeLog));
-end;
-
-procedure TTestCommPort.ChangingFileWithLoggingOn;
-var
-  segundo:String;
-  pkg:TIOPacket;
-begin
-  segundo:=FArquivoDeLog+'.2';
-  FPorta.LogFile:=FArquivoDeLog;
-  FPorta.LogIOActions:=true;
-  FPorta.Active:=true;
-  FPorta.QueueResponse(BytesOf('AA BB'));
-
+  S:=OldForm;
+  Text:=TMemoryStream.Create;
+  Bin:=TMemoryStream.Create;
   try
-    //trocar o arquivo tem que fechar o anterior e seguir registrando no novo
-    FPorta.LogFile:=segundo;
-    AssertTrue('logging is still on', FPorta.LogIOActions);
-
-    FPorta.IOCommandSync(iocWriteRead, 2, BytesOf('01 02'), 2, DRIVER_A, 0, @pkg);
-    FPorta.LogIOActions:=false;
-
-    AssertTrue('the new file was created', FileExists(segundo));
+    Text.WriteBuffer(S[1], Length(S));
+    Text.Position:=0;
+    ObjectTextToBinary(Text, Bin);
+    Bin.Position:=0;
+    Bin.ReadComponent(FPorta);
   finally
-    if FileExists(segundo) then DeleteFile(segundo);
-  end;
-end;
-
-procedure TTestCommPort.ADestroyedPortWithLoggingOnClosesTheFile;
-var
-  porta:TFakeCommPort;
-begin
-  porta:=TFakeCommPort.Create(nil);
-  try
-    porta.LogFile:=FArquivoDeLog+'.destruir';
-    porta.LogIOActions:=true;
-  finally
-    //sem desligar o registro antes: e' exatamente o que o destrutor tem que
-    //dar conta sozinho
-    porta.Free;
+    Text.Free;
+    Bin.Free;
   end;
 
-  if FileExists(FArquivoDeLog+'.destruir') then
-    DeleteFile(FArquivoDeLog+'.destruir');
-
-  //o que prova isto e' o contador de blocos nao liberados no fim da rodada:
-  //com o destrutor abandonando o arquivo, esta porta deixava dois blocos para
-  //tras. O teste existe para que a porta seja destruida assim.
-  AssertTrue('the port was destroyed with logging on', true);
+  AssertEquals('the properties after them are read', 7, FPorta.ReadRetries);
 end;
 
 initialization

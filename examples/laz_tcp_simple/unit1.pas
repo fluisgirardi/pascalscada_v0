@@ -44,9 +44,7 @@ begin
   TCP_UDPPort1.Host:='192.168.0.1';               //troque conforme necessário
   TCP_UDPPort1.Port:=100;                         //troque conforme necessário
   TCP_UDPPort1.Timeout:=0;                        //deixe zero para não ficar esperando...
-  //TCP_UDPPort1.LogIOActions:=true;              //habilite se quiser fazer um log
-                                                  //das transações de IO executadas pela porta
-  //TCP_UDPPort1.LogFile:='c:\tcpbalanca.txt';    //arquivo que armazenará o log de transações de IO...
+  //para registrar o trafego da porta, use um TpSCADALogger com uma regra lcComm/llTrace
 
   TCP_UDPPort1.Active:=True;  //ative
 

@@ -49,8 +49,7 @@ begin
   SerialPortDriver1.DataBits:=db8;      //troque conforme necessário
   SerialPortDriver1.Paridade:=spEven;   //troque conforme necessário
   SerialPortDriver1.Timeout:=0;         //deixe zero para não ficar esperando...
-  //SerialPortDriver1.LogIOActions:=true;  //habilite se quiser fazer um log das transações de IO executadas pela porta
-  //SerialPortDriver1.LogFile:='/tmp/serialport.txt';  //arquivo que armazenará o log de transações de IO...
+  //para registrar o trafego da porta, use um TpSCADALogger com uma regra lcComm/llTrace
 
   try
     SerialPortDriver1.Active:=true;  //ative

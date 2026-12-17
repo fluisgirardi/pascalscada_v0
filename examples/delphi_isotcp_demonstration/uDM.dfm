@@ -6,7 +6,6 @@ object DataModule2: TDataModule2
   Width = 239
   object TCP_UDPPort1: TTCP_UDPPort
     Active = True
-    LogFile = 'c:\isotcp.log'
     Host = '192.168.2.185'
     Timeout = 50
     ExclusiveDevice = True

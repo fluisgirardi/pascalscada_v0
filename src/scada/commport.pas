@@ -176,15 +176,8 @@ type
 
   TCommPortDriver = class(TComponent)
   private
-    FLogActions,
-    FReadedLogActions:Boolean;
-    FLogFile:AnsiString;
-    FLogFileStream:TFileStream;
     FReadRetries: Cardinal;
     FWriteRetries: Cardinal;
-
-    FTraffic_receiver :AnsiString;
-    FTraffic_send :AnsiString;
 
     { @exclude }
     PLockedBy:Cardinal;
@@ -297,18 +290,9 @@ type
     {$ENDIF}
     procedure IOCommand(cmd:TIOCommand; Packet:PIOPacket);
 
-    //: @seealso(TCommPortDriver.LogIOActions)
-    procedure  SetLogActions(Log:Boolean);
-
-    //: @seealso(TCommPortDriver.LogFile)
-    procedure  SetLogFile(nFile:AnsiString);
-
-    {$IFDEF PORTUGUES}
-    //: Registra uma ação de IO no log de comunicações.
-    {$ELSE}
-    //: Register an IO action on communications log.
-    {$ENDIF}
-    procedure  LogAction(cmd:TIOCommand; Packet:TIOPacket);
+    //LogIOActions and LogFile of a form saved before they were removed: read and dropped
+    procedure SkipBoolean(Reader:TReader);
+    procedure SkipString(Reader:TReader);
   protected
     FDelayBetweenCmds:Cardinal;
 
@@ -318,9 +302,6 @@ type
     //: Stores if the communication port is exclusive (like serial port)
     {$ENDIF}
     FExclusiveDevice:Boolean;
-
-    // recolhe trafego de dados
-    procedure  Traffic(cmd:TIOCommand; Packet:TIOPacket);
 
     ////////////////////////////////////////////////////////////////////////////
     ////////////////////////////////////////////////////////////////////////////
@@ -610,6 +591,8 @@ type
     procedure ClearALLBuffers; virtual; abstract;
     {: @exclude }
     procedure Loaded; override;
+    {: @exclude }
+    procedure DefineProperties(Filer:TFiler); override;
     {: @exclude }
     procedure InternalClearALLBuffers;
 
@@ -1094,24 +1077,6 @@ type
     property RXBytesSecond:Int64 read FRXBytesSecond;
 
     {$IFDEF PORTUGUES}
-    //: Habilita/desabilita o log de ações de leitura e escrita do driver
-    {$ELSE}
-    //: Enable/disables the log of I/O actions of the communication port.
-    {$ENDIF}
-    property LogIOActions:Boolean read FLogActions write SetLogActions default false;
-
-    {$IFDEF PORTUGUES}
-    //: Arquivo onde serão armazenados os logs do driver.
-    {$ELSE}
-    //: File to store the log of I/O actions of the communication port.
-    {$ENDIF}
-    property LogFile:AnsiString read FLogFile write SetLogFile;
-
-    // variavel onde vai ser armazenado do bytes de recebimento e envio para amostra
-    property Traffic_receiver:AnsiString read FTraffic_receiver;
-    property Traffic_send:AnsiString read FTraffic_send;
-
-    {$IFDEF PORTUGUES}
     {:
     Redundancia: confere de novo se algum driver ligado a esta porta pode usar o
     equipamento (ver TProtocolDriver.DeviceAccessAllowed). Se nenhum pode, a
@@ -1386,14 +1351,6 @@ begin
     Sleep(1);
   PEventUpdater.Destroy;
   Active := false;
-
-  //o registro de trafego ficava aberto: destruir a porta com ele ligado
-  //abandonava o TFileStream e o descritor de arquivo. Tem que vir antes de
-  //PIOCmdCS, que e' onde SetLogActions entra.
-  //the traffic log was left open: destroying the port with it on abandoned the
-  //TFileStream and the file descriptor. This has to come before PIOCmdCS,
-  //which is what SetLogActions enters.
-  LogIOActions := false;
 
   SetLength(Protocols,0);
   PIOCmdCS.Destroy;
@@ -1673,7 +1630,25 @@ procedure TCommPortDriver.Loaded;
 begin
   inherited Loaded;
   SetActive(FReadActive);
-  SetLogActions(FReadedLogActions);
+end;
+
+procedure TCommPortDriver.DefineProperties(Filer:TFiler);
+begin
+  inherited DefineProperties(Filer);
+  //the traffic of every port goes to the logger now (lcComm, llTrace): the old file log
+  //is gone, and a form that still has its properties must load
+  Filer.DefineProperty('LogIOActions', @SkipBoolean, nil, false);
+  Filer.DefineProperty('LogFile', @SkipString, nil, false);
+end;
+
+procedure TCommPortDriver.SkipBoolean(Reader:TReader);
+begin
+  Reader.ReadBoolean;
+end;
+
+procedure TCommPortDriver.SkipString(Reader:TReader);
+begin
+  Reader.ReadString;
 end;
 
 procedure TCommPortDriver.TimerStatistics(Sender:TObject);
@@ -2146,12 +2121,8 @@ begin
        if cmd in [iocWrite, iocReadWrite, iocWriteRead] then
          Packet^.WriteIOResult := iorNotReady;
      end;
-     // dados de bytes
-     Traffic(cmd, Packet^);
      if PSLogWants(lcComm, llTrace) then
        LogIOTraffic(cmd, Packet^);
-     if FLogActions then
-       LogAction(cmd, Packet^);
   finally
      PIOCmdCS.Leave;
   end;
@@ -2231,129 +2202,6 @@ begin
 {$ENDIF}
 end;
 
-procedure  TCommPortDriver.SetLogActions(Log:Boolean);
-var
-  canopen:Boolean;
-begin
-  PIOCmdCS.Enter;
-  try
-    canopen:=false;
-    if Log=FLogActions then exit;
-
-    if [csReading]*ComponentState<>[] then begin
-      FReadedLogActions:=Log;
-      exit;
-    end;
-
-    if [csDesigning]*ComponentState<>[] then begin
-      canopen:=(Trim(FLogFile)<>'');
-      exit;
-    end;
-
-    if log then begin
-      if not FileExists(FLogFile) then begin
-        FLogFileStream:=TFileStream.Create(FLogFile,fmCreate);
-        FLogFileStream.Destroy;
-      end;
-      FLogFileStream:=TFileStream.Create(FLogFile,fmOpenReadWrite+fmShareDenyWrite);
-      FLogFileStream.Position:=FLogFileStream.Size;
-    end else
-      FreeAndNil(FLogFileStream);
-    canopen:=true;
-  finally
-    FLogActions:=Log and canopen;
-    PIOCmdCS.Leave;
-  end;
-end;
-
-procedure  TCommPortDriver.SetLogFile(nFile:AnsiString);
-var
-  islogging:Boolean;
-begin
-  PIOCmdCS.Enter;
-  try
-    if nFile=FLogFile then exit;
-    islogging:=FLogActions;
-    LogIOActions:=false;
-    FLogFile:=nFile;
-    LogIOActions:=islogging;
-  finally
-    PIOCmdCS.Leave;
-  end;
-end;
-
-procedure  TCommPortDriver.LogAction(cmd:TIOCommand; Packet:TIOPacket);
-  function bufferToHex(Buf:BYTES):AnsiString;
-  var
-    c:LongInt;
-  begin
-    Result:='';
-    for c:=0 to High(Buf) do
-      Result:=Result+IntToHex(Buf[c],2)+' ';
-  end;
-
-  function TranslateCmdName(cmd:TIOCommand):AnsiString;
-  begin
-    case cmd of
-      iocNone:
-        Result := 'iocNone     ';
-      iocRead:
-        Result := 'iocRead     ';
-      iocReadWrite:
-        Result := 'iocReadWrite';
-      iocWrite:
-        Result := 'iocWrite    ';
-      iocWriteRead:
-        Result := 'iocWriteRead';
-    end;
-  end;
-
-  function TranslateResultName(res:TIOResult):AnsiString;
-  const
-    EnumMap: array[TIOResult] of AnsiString = ('iorOK',
-                                               'iorTimeOut',
-                                               'iorNotReady',
-                                               'iorNone',
-                                               'iorPortError');
-  begin
-    Result := EnumMap[res];
-  end;
-
-  var
-    FS:TStringStream;
-    timestamp:AnsiString;
-begin
-  if not FLogActions then exit;
-
-  if [csDesigning]*ComponentState<>[] then exit;
-
-  try
-    FS:=TStringStream.Create('');
-    timestamp := FormatDateTime('mmm-dd hh:nn:ss.zzz',Now);
-    if cmd=iocRead then begin
-      fs.WriteString(timestamp+', '+TranslateCmdName(cmd)+', Result='+TranslateResultName(Packet.ReadIOResult) +', Received: '+bufferToHex(Packet.BufferToRead)+LineEnding);
-    end;
-    if cmd=iocReadWrite then begin
-      fs.WriteString(timestamp+', '+TranslateCmdName(cmd)+', Result='+TranslateResultName(Packet.ReadIOResult) +', Received: '+bufferToHex(Packet.BufferToRead)+LineEnding);
-      fs.WriteString(timestamp+', '+TranslateCmdName(cmd)+', Result='+TranslateResultName(Packet.WriteIOResult)+', Written:    '+bufferToHex(Packet.BufferToWrite)+LineEnding);
-    end;
-
-    if cmd=iocWriteRead then begin
-      fs.WriteString(timestamp+', '+TranslateCmdName(cmd)+', Result='+TranslateResultName(Packet.WriteIOResult)+', Written:    '+bufferToHex(Packet.BufferToWrite)+LineEnding);
-      fs.WriteString(timestamp+', '+TranslateCmdName(cmd)+', Result='+TranslateResultName(Packet.ReadIOResult) +', Received: '+bufferToHex(Packet.BufferToRead)+LineEnding);
-    end;
-
-    if cmd=iocWrite then begin
-      fs.WriteString(timestamp+', '+TranslateCmdName(cmd)+', Result='+TranslateResultName(Packet.WriteIOResult)+', Written:    '+bufferToHex(Packet.BufferToWrite)+LineEnding);
-    end;
-    FS.Position:=0;
-    FLogFileStream.CopyFrom(FS,FS.Size);
-  finally
-    FS.Free;
-  end;
-end;
-
-// efetua amostragem do trafefgo recebidos e enviados //////////////////////////
 function TCommPortDriver.LogDescription:String;
 begin
   Result := '';
@@ -2397,34 +2245,6 @@ begin
     iocWriteRead: begin LogWrite; LogRead; end;
     iocReadWrite: begin LogRead; LogWrite; end;
   end;
-end;
-
-procedure  TCommPortDriver.Traffic(cmd:TIOCommand; Packet:TIOPacket);
-  function bufferToHex(Buf:BYTES):AnsiString;
-  var
-    c:LongInt;
-  begin
-    Result:='';
-    for c:=0 to High(Buf) do
-      Result:=Result+IntToHex(Buf[c],2)+' ';
-  end;
-
-begin
-  //estas duas propriedades mostram o que passou pelo fio no ultimo comando.
-  //Antes, o trecho lido era guardado em dois acumuladores que nunca eram
-  //limpos e depois emendados, entao uma leitura pura seguida de um escreve-le
-  //mostrava os dois quadros grudados; e iocWrite e iocReadWrite nao
-  //atualizavam nada, deixando a tela com o quadro do comando anterior.
-  //these two properties show what went over the wire on the last command.
-  //Before, the part read was kept in two accumulators that were never cleared
-  //and then concatenated, so a plain read followed by a write-read showed both
-  //frames glued together; and iocWrite and iocReadWrite updated nothing,
-  //leaving the previous command's frame on screen.
-  if cmd in [iocWrite, iocWriteRead, iocReadWrite] then
-    FTraffic_send := bufferToHex(Packet.BufferToWrite);
-
-  if cmd in [iocRead, iocWriteRead, iocReadWrite] then
-    FTraffic_receiver := bufferToHex(Packet.BufferToRead);
 end;
 
 end.
