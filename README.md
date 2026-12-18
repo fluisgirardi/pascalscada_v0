@@ -151,14 +151,14 @@ begin
     Port.Host := '192.168.1.30';
     Port.Port := 502;
     Port.PortType := ptTCP;
-    Driver.CommunicationPort := Port;
     Driver.Active := True;
+    Driver.CommunicationPort := Port;
 
-    Tag.ProtocolDriver := Driver;   // registers the tag with the driver
     Tag.PLCStation := 1;
     Tag.MemAddress := 0;
     Tag.MemReadFunction := 3;
     Tag.UpdateTime := 500;
+    Tag.ProtocolDriver := Driver;   // registers the tag with the driver
     Writeln(Tag.Value);
   finally
     Tag.Free;
