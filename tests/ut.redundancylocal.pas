@@ -368,8 +368,13 @@ begin
   end else begin
     fpUnlink(name);
     Move(name[1], addr.sun_path[0], Length(name));
-    len:=SizeOf(addr);
+    //up to the end of the path (SUN_LEN), as MakeAddress does: the BSD kernels refuse
+    //SizeOf(addr) (FPC declares 108 bytes of path, they take 104)
+    len:=SizeOf(addr)-SizeOf(addr.sun_path)+Length(name)+1;
   end;
+  {$IF defined(FreeBSD) or defined(Darwin) or defined(Haiku) or defined(OpenBSD)}
+  addr.sun_len:=len;
+  {$IFEND}
   s:=fpsocket(AF_UNIX, SOCK_STREAM, 0);
   AssertTrue('socket', s>=0);
   done:=TEvent.Create(nil, true, false, '');
