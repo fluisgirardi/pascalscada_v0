@@ -34,8 +34,8 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry,
-  Types, Tag, S7PlusConnection, S7PlusFamily, S7PlusTypes, S7PlusTypeInfo,
-  testsupport.bytes, testsupport.fakeport;
+  Types, Tag, S7PlusConnection, S7PlusFamily, S7PlusTypes, S7PlusTypeInfo, S7PlusCodec,
+  S7PlusHarpoKeys, testsupport.bytes, testsupport.fakeport;
 
 type
 
@@ -151,6 +151,28 @@ type
     procedure WithNoSubscriptionThereIsNothingToDelete;
     procedure WithoutTLSTheSessionStartsWithCreateObject;
     procedure WithTLSInitSSLGoesFirst;
+  end;
+
+  //A PLC without TLS that advertises only its key family (gijzelaerr/s7commplus #321).
+  TTestS7PlusKeyFamily = class(TTestCase)
+  private
+    FPort:TFakeCommPort;
+    FConn:TS7ConnectionProbe;
+    procedure QueueCreateObjectReply(const KeyText:String);
+    function FunctionOf(const Frame:TBytes):Word;
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
+  published
+    procedure AFullFingerprintAndAFamilyIdAreTold;
+    procedure EveryFamilyHasItsBundledKeys;
+    procedure EveryValueOfAnAttributeIsFound;
+    procedure AFamilyOnlyKeyIdStopsTheConnectWithTheFamily;
+    procedure ACandidateOfTheFamilyGoesToTheSetupAndItsRefusalIsTold;
+    procedure ACandidateOfAnotherFamilyIsRefusedBeforeTheSetup;
+    procedure AFullFingerprintWinsOverTheCandidate;
+    procedure AClassNameIn233IsNotAKey;
+    procedure TheDriverTriesTheFamilyKeysUntilOneIsTaken;
   end;
 
   { TTestS7PlusDriverFlags }
@@ -980,6 +1002,197 @@ begin
   AssertEquals('InitSSL right after the COTP connect', S7PlusFunc_InitSSL, FunctionOf(FPort.WrittenFrame(1)));
 end;
 
+function Arr(const V:array of Byte):TBytes;
+var
+  i:Integer;
+begin
+  SetLength(Result, Length(V));
+  for i:=0 to High(V) do Result[i] := V[i];
+end;
+
+procedure TTestS7PlusKeyFamily.SetUp;
+begin
+  inherited SetUp;
+  FPort := TFakeCommPort.Create(nil);
+  FPort.Active := true;
+  FConn := TS7ConnectionProbe.Create(FPort, 1);
+  FConn.UseTLS := false;
+end;
+
+procedure TTestS7PlusKeyFamily.TearDown;
+begin
+  FConn.Free;
+  FPort.Free;
+  inherited TearDown;
+end;
+
+//TPKT(4) COTP DT(3) S7+ header(4) opcode(1) reserved(2) function(2)
+function TTestS7PlusKeyFamily.FunctionOf(const Frame:TBytes):Word;
+begin
+  Result := 0;
+  if Length(Frame)>=16 then
+    Result := (Word(Frame[14]) shl 8) or Frame[15];
+end;
+
+//the COTP confirm and a CreateObject reply: session $123, attribute 233 = KeyText, a 20-byte
+//challenge (303) and a ServerSessionVersion (306)
+procedure TTestS7PlusKeyFamily.QueueCreateObjectReply(const KeyText:String);
+var
+  Body:TBytes;
+  i:Integer;
+begin
+  FPort.QueueResponse(BytesOf('03 00 00 0B 06 D0 00 01 00 01 00'));
+  Body := BytesOf('32 0000 04CA 0000 0001 36  00 01 82 23');
+  Body := BytesCat(Body, Arr([S7PlusElement_Attribute, $81, $69, $00, S7PlusType_WSTRING, Length(KeyText)]));
+  for i:=1 to Length(KeyText) do
+    Body := BytesCat(Body, Arr([Ord(KeyText[i])]));
+  Body := BytesCat(Body, Arr([S7PlusElement_Attribute, $82, $2F, $10, S7PlusType_USINT, 20]));
+  for i:=1 to 20 do
+    Body := BytesCat(Body, Arr([i]));
+  Body := BytesCat(Body, Arr([S7PlusElement_Attribute, $82, $32, $00, S7PlusType_UDINT, $01, $00, $00, $00, $00]));
+  FPort.QueueResponse(TpktOf(S7PlusVersion_V1, Body));
+end;
+
+procedure TTestS7PlusKeyFamily.AFullFingerprintAndAFamilyIdAreTold;
+var
+  F:TS7PlusHarpoKeyFamily;
+begin
+  AssertTrue(IsKeyFingerprint('01:BD426B091F08731A'));
+  AssertTrue('lower case hex', IsKeyFingerprint('03:b07654ac9caa4aca'));
+  AssertFalse(IsKeyFingerprint('01'));
+  AssertFalse(IsKeyFingerprint('01-BD426B091F08731A'));
+  AssertFalse(IsKeyFingerprint('0G:BD426B091F08731A'));
+  AssertFalse(IsKeyFingerprint('ServerSession'));
+  AssertTrue(ParseFamilyIdentifier('00', F));
+  AssertTrue(F=hkfS7_1500);
+  AssertTrue(ParseFamilyIdentifier('01', F));
+  AssertTrue(F=hkfS7_1200);
+  AssertTrue(ParseFamilyIdentifier('03', F));
+  AssertTrue(F=hkfPLCSIM);
+  AssertFalse('a family without keys', ParseFamilyIdentifier('0a', F));
+  AssertFalse(ParseFamilyIdentifier('0G', F));
+  AssertFalse(ParseFamilyIdentifier('0', F));
+  AssertFalse(ParseFamilyIdentifier('', F));
+  AssertFalse(ParseFamilyIdentifier('ServerSession', F));
+end;
+
+procedure TTestS7PlusKeyFamily.EveryFamilyHasItsBundledKeys;
+var
+  Keys:TStringArray;
+  i:Integer;
+begin
+  AssertEquals(13, Length(FingerprintsForFamily(hkfS7_1500)));
+  Keys := FingerprintsForFamily(hkfS7_1200);
+  AssertEquals(3, Length(Keys));
+  AssertEquals('01:A95850575DF7B3DE', Keys[0]);
+  AssertEquals(9, Length(FingerprintsForFamily(hkfPLCSIM)));
+  for i:=0 to High(Keys) do begin
+    AssertTrue(Keys[i], IsKeyFingerprint(Keys[i]));
+    AssertEquals(Keys[i], 40, Length(GetPublicKey(Keys[i])));
+  end;
+  AssertEquals(64, Length(GetPublicKey('03:B07654AC9CAA4ACA')));
+end;
+
+procedure TTestS7PlusKeyFamily.EveryValueOfAnAttributeIsFound;
+var
+  P, V:TBytes;
+  All:TS7PlusBytesArray;
+begin
+  //233 twice: a class name, then the key id
+  P := Arr([S7PlusElement_Attribute, $81, $69, $00, S7PlusType_WSTRING, 2, Ord('S'), Ord('S'),
+                S7PlusElement_Attribute, $82, $32, $00, S7PlusType_UDINT, $05,
+                S7PlusElement_Attribute, $81, $69, $00, S7PlusType_WSTRING, 2, Ord('0'), Ord('1')]);
+  All := ParseAttributeRawValues(P, 233);
+  AssertEquals(2, Length(All));
+  AssertEquals('53 53', HexOf(All[0]));
+  AssertEquals('30 31', HexOf(All[1]));
+  AssertTrue('the first one', ParseAttributeRawValue(P, 233, V));
+  AssertEquals('53 53', HexOf(V));
+  AssertFalse(ParseAttributeRawValue(P, 999, V));
+end;
+
+procedure TTestS7PlusKeyFamily.AFamilyOnlyKeyIdStopsTheConnectWithTheFamily;
+begin
+  QueueCreateObjectReply('01');
+  AssertFalse(FConn.Connect(''));
+  AssertFalse(FConn.Connected);
+  AssertEquals('the family the PLC named', 1, FConn.AdvertisedKeyFamily);
+  AssertFalse(FConn.KeyCandidateRejected);
+  AssertEquals('COTP and CreateObject, no SetupSession', 2, FPort.WriteCount);
+end;
+
+procedure TTestS7PlusKeyFamily.ACandidateOfTheFamilyGoesToTheSetupAndItsRefusalIsTold;
+begin
+  QueueCreateObjectReply('01');
+  FConn.KeyCandidate := '01:AC9BE476CB324E65';
+  AssertFalse('no reply to the SetupSession', FConn.Connect(''));
+  AssertEquals(-1, FConn.AdvertisedKeyFamily);
+  AssertTrue(FConn.KeyCandidateRejected);
+  AssertFalse(FConn.Connected);
+  AssertEquals(3, FPort.WriteCount);
+  AssertEquals('the SetupSession', S7PlusFunc_SetMultiVariables, FunctionOf(FPort.WrittenFrame(2)));
+end;
+
+procedure TTestS7PlusKeyFamily.ACandidateOfAnotherFamilyIsRefusedBeforeTheSetup;
+begin
+  QueueCreateObjectReply('01');
+  FConn.KeyCandidate := '00:181B7B0847D11694';
+  AssertFalse(FConn.Connect(''));
+  AssertTrue(FConn.KeyCandidateRejected);
+  AssertEquals('no SetupSession', 2, FPort.WriteCount);
+end;
+
+procedure TTestS7PlusKeyFamily.AFullFingerprintWinsOverTheCandidate;
+begin
+  QueueCreateObjectReply('01:BD426B091F08731A');
+  FConn.KeyCandidate := '00:181B7B0847D11694';
+  FConn.Connect('');
+  AssertEquals(-1, FConn.AdvertisedKeyFamily);
+  AssertFalse('the candidate is not used', FConn.KeyCandidateRejected);
+  AssertEquals('the SetupSession', S7PlusFunc_SetMultiVariables, FunctionOf(FPort.WrittenFrame(2)));
+end;
+
+procedure TTestS7PlusKeyFamily.AClassNameIn233IsNotAKey;
+begin
+  QueueCreateObjectReply('ServerSession');
+  FConn.Connect('');
+  AssertEquals(-1, FConn.AdvertisedKeyFamily);
+  AssertFalse(FConn.KeyCandidateRejected);
+  AssertEquals('the session goes on to its setup', S7PlusFunc_SetMultiVariables, FunctionOf(FPort.WrittenFrame(2)));
+end;
+
+//each try is a new connection: the first names the family, the first key is refused, the second taken
+procedure TTestS7PlusKeyFamily.TheDriverTriesTheFamilyKeysUntilOneIsTaken;
+var
+  D:TS7CommPlusDriver;
+  Name:String;
+  i, Connects:Integer;
+  F:TBytes;
+begin
+  D := TS7CommPlusDriver.Create(nil);
+  try
+    D.UseTLS := false;
+    D.CommunicationPort := FPort;
+    QueueCreateObjectReply('01');
+    QueueCreateObjectReply('01');
+    FPort.QueueResponse(TpktOf(S7PlusVersion_V2, BytesOf('32 0000 0542 0000 0002 34 81 00 00')));  //refused
+    QueueCreateObjectReply('01');
+    FPort.QueueResponse(TpktOf(S7PlusVersion_V2, BytesOf('32 0000 0542 0000 0002 34 00 00')));     //taken
+    D.GetStationName(Name);
+    AssertEquals('the second key of the family', '01:AC9BE476CB324E65', D.ConfirmedKeyCandidate);
+    Connects := 0;
+    for i:=0 to FPort.WriteCount-1 do begin
+      F := FPort.WrittenFrame(i);
+      if (Length(F)>5) and (F[5]=$E0) then Inc(Connects); //COTP connection request
+    end;
+    //the session taken then dies in the test (no more replies), and the driver may connect again
+    //with the key it confirmed
+    AssertTrue('the first connection and one per key tried', Connects>=3);
+  finally
+    D.Free;
+  end;
+end;
+
 procedure TTestS7PlusMultiWrite.SetUp;
 begin
   inherited SetUp;
@@ -1526,5 +1739,6 @@ initialization
   RegisterTest(TTestS7PlusFragments);
   RegisterTest(TTestS7PlusMultiWrite);
   RegisterTest(TTestS7PlusSessionSteps);
+  RegisterTest(TTestS7PlusKeyFamily);
 
 end.

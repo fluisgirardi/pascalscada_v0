@@ -307,25 +307,16 @@ end;
 
 function ReadBlob(const Data:TBytes; var Offset:Integer):TAlarmValue;
 var
-  Size:Cardinal;
+  Root:Cardinal;
+  c:Integer;
 begin
   Result := TAlarmValue.Create;
   try
     Result.Kind := vkBlob;
-    Result.RootId := ReadVLQ32(Data, Offset);
-    if Result.RootId>1 then begin //typed blob: 8 bytes of type timestamp + a type byte (2 or 3)
-      Need(Data, Offset, 9);
-      Offset := Offset+8;
-      if not (Data[Offset] in [2,3]) then
-        raise EAlarmParse.Create('S7PlusAlarms: unsupported blob type');
-      inc(Offset);
-    end;
-    Size := ReadVLQ32(Data, Offset);
-    Need(Data, Offset, Integer(Size));
-    SetLength(Result.Bytes, Size);
-    if Size>0 then
-      Move(Data[Offset], Result.Bytes[0], Size);
-    Offset := Offset+Integer(Size);
+    //plain or type-safe (time + BLOB flags 0, 2, 3 or $83): S7PlusCodec.DecodeBlobElement
+    Result.Bytes := DecodeBlobElement(Data, Offset, Root, c);
+    Result.RootId := Root;
+    Offset := Offset+c;
   except
     Result.Free;
     raise;

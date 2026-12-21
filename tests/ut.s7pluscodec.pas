@@ -107,9 +107,100 @@ type
 
     //decodificacao de PValue / PValue decoding
     procedure AUDIntPValueComesBackWithFourBytes;
+
+    //BLOBs type-safe / type-safe BLOBs (gijzelaerr/s7commplus #322)
+    procedure APlainBlobComesBackWithItsRoot;
+    procedure ATypeSafeBlobWithFlagsZeroHoldsItsMembers;
+    procedure ATypeSafeBlobWithFlagsTwoThreeOrEightyThreeHasALength;
+    procedure ATypeSafeBlobCutShortOrOfOtherFlagsComplains;
+    procedure SkippingATypeSafeBlobLandsRightAfterIt;
   end;
 
 implementation
+
+const
+  //attribute 7921 of the CPU object of a CPU 1511-1 PN FW V2.9.9, after its id and the PValue
+  //header 00 14: root 1848, 8-byte time, flags 0, members 1849 (an empty BLOB) and 1850 (84
+  //bytes), key 0 (gijzelaerr/s7commplus #322)
+  BLOB_7921 =
+    '8e380000000000000000008e39001400008e3a001400540100000101000002000007d000000020e2042900d68f4d9986' +
+    '4872284ada895cc7cc86c42e1fc2c04c6b9f557d4144cd00000020c697c1c98244be9ab2fd3af3afda75bc99b42f2b46' +
+    'c9c40faac6da8b85ed19eb00';
+
+procedure TTestS7PlusCodec.APlainBlobComesBackWithItsRoot;
+var
+  Root:Cardinal;
+  c:Integer;
+begin
+  AssertBytesEqual('data', BytesOf('AA BB CC'), DecodeBlobElement(BytesOf('00 03 AA BB CC A3'), 0, Root, c));
+  AssertEquals('root', 0, Root);
+  AssertEquals('consumed', 5, c);
+end;
+
+procedure TTestS7PlusCodec.ATypeSafeBlobWithFlagsZeroHoldsItsMembers;
+var
+  V, Members:TBytes;
+  Root:Cardinal;
+  c:Integer;
+begin
+  V := BytesOf(BLOB_7921);
+  Members := DecodeBlobElement(BytesCat(V, BytesOf('A3')), 0, Root, c);
+  AssertEquals('root', 1848, Root);
+  AssertEquals('the whole BLOB, with its key 0', Length(V), c);
+  AssertBytesEqual('the members as sent', Copy(V, 11, Length(V)-12), Members);
+  AssertEquals('8E 39 00 14 00 00 8E 3A 00 14 00 54', HexOf(Copy(Members, 0, 12)));
+  AssertBytesEqual('through the PValue', Members, DecodePValueToBytes(BytesCat(BytesOf('00 14'), V), 0, c));
+  AssertEquals(2+Length(V), c);
+end;
+
+procedure TTestS7PlusCodec.ATypeSafeBlobWithFlagsTwoThreeOrEightyThreeHasALength;
+var
+  Root:Cardinal;
+  c:Integer;
+begin
+  AssertBytesEqual('flags 2', BytesOf('AA BB'), DecodeBlobElement(BytesOf('02 0000000000000000 02 02 AA BB'), 0, Root, c));
+  AssertEquals(13, c);
+  AssertBytesEqual('flags 3', BytesOf('AA BB'), DecodeBlobElement(BytesOf('02 0000000000000000 03 02 AA BB'), 0, Root, c));
+  //$83 is the VLQ 81 03 (a CPU 1512SP F-1 PN FW V1.8.4)
+  AssertBytesEqual('flags $83', BytesOf('AA BB'), DecodeBlobElement(BytesOf('02 0000000000000000 81 03 02 AA BB'), 0, Root, c));
+  AssertEquals(14, c);
+end;
+
+procedure TTestS7PlusCodec.ATypeSafeBlobCutShortOrOfOtherFlagsComplains;
+
+  procedure Expect(const Msg, Hex:String);
+  var
+    Root:Cardinal;
+    c:Integer;
+    Raised:Boolean;
+  begin
+    Raised := false;
+    try
+      DecodeBlobElement(BytesOf(Hex), 0, Root, c);
+    except
+      Raised := true;
+    end;
+    AssertTrue(Msg, Raised);
+  end;
+
+begin
+  Expect('no members and no key 0', '02 0000000000000000 00');
+  Expect('a member cut short', '02 0000000000000000 00 05 00 14 00 03 AA');
+  Expect('flags $12', '02 0000000000000000 12 00');
+  Expect('flags $402', '02 0000000000000000 88 02 00');
+  Expect('the time cut short', '02 00000000000000');
+  Expect('a plain BLOB cut short', '00 05 AA');
+end;
+
+procedure TTestS7PlusCodec.SkippingATypeSafeBlobLandsRightAfterIt;
+var
+  D:TBytes;
+begin
+  D := BytesCat(BytesOf('00 14'), BytesCat(BytesOf(BLOB_7921), BytesOf('A3')));
+  AssertEquals('on the next attribute', Length(D)-1, SkipTypedValue(D, 2, $14, $00));
+  AssertEquals('a BLOB that cannot be read ends the walk', 9,
+               SkipTypedValue(BytesOf('00 14 02 0000000000 00'), 2, $14, $00));
+end;
 
 procedure TTestS7PlusCodec.TheHeaderHasIdVersionAndLength;
 begin

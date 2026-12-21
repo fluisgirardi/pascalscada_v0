@@ -226,6 +226,8 @@ type
     Name:String;
     Number:Cardinal;
     Rid:Cardinal;
+    //: The DB of a technology object (class S7PlusIds_TechnologyObjectClassRID), not a DB of the program.
+    TechnologyObject:Boolean;
   end;
   TS7PlusDataBlockInfoArray = array of TS7PlusDataBlockInfo;
 
@@ -239,11 +241,16 @@ function S7PlusBuildFlatList(const RootNodes:TS7PlusNodeArray):TS7PlusVarInfoArr
 //: [ObjectVariableTypeName, BlockBlockNumber]) call: walks the flat StartOfObject/
 //: Attribute/TerminatingObject tag stream of the whole PLC program tree (not the nested
 //: PObject form the OMS TypeInfo container uses) with an explicit stack, picking out every
-//: object whose ClassId is a DataBlock (S7PlusIds_DBClassRID) and whose RelationId falls in
+//: object whose ClassId is a DataBlock (S7PlusIds_DBClassRID, or S7PlusIds_TechnologyObjectClassRID
+//: for the DB of a technology object) and whose RelationId falls in
 //: the DB access-area range ($8A0Exxxx) - giving the symbolic (TIA Portal) name -> DB number
 //: mapping that Path resolution needs to accept a DB's programming name instead of "DB<n>".
 //: Ported from python-snap7 client._parse_explore_datablocks.
 function S7PlusParseExploreDataBlocks(const Response:TBytes):TS7PlusDataBlockInfoArray;
+
+//: The text of an object name (ObjectVariableTypeName): UTF-16BE when it holds a zero byte (the
+//: emulator), else the bytes as they come; trailing zeros removed.
+function S7PlusDecodeNameBytes(const Value:TBytes):String;
 
 //: The identity of a list of DBs (name, number, RID of each, in a fixed order), to tell whether
 //: the program of the PLC has other DBs than when it was last read.
@@ -1318,11 +1325,13 @@ var
 begin
   SetLength(Result, 0);
   for i:=0 to High(Objects) do
-    if (Objects[i].ClassId=S7PlusIds_DBClassRID) and ((Objects[i].Rid shr 16)=$8A0E) then begin
+    if ((Objects[i].ClassId=S7PlusIds_DBClassRID) or (Objects[i].ClassId=S7PlusIds_TechnologyObjectClassRID)) and
+       ((Objects[i].Rid shr 16)=$8A0E) then begin
       SetLength(Result, Length(Result)+1);
       Result[High(Result)].Name := Objects[i].Name;
       Result[High(Result)].Number := Objects[i].Rid and $FFFF;
       Result[High(Result)].Rid := Objects[i].Rid;
+      Result[High(Result)].TechnologyObject := Objects[i].ClassId=S7PlusIds_TechnologyObjectClassRID;
     end;
 end;
 

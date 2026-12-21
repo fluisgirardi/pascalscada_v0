@@ -35,7 +35,8 @@ interface
 uses
   Classes, SysUtils, Types, ctypes, CommPort, CommTypes, S7PlusTypes, S7PlusVLQ, S7PlusCodec, S7PlusSSL,
   S7PlusTypeInfo, S7PlusAlarms, S7PlusHarpoKeys, S7PlusHarpoLegacyAuth, S7PlusHarpoBlobMeta,
-  S7PlusHarpoLegitimate, S7PlusHarpoPlcSim, S7PlusHarpoAuth, S7PlusCertificate, S7PlusReturnValue;
+  S7PlusHarpoLegitimate, S7PlusHarpoPlcSim, S7PlusHarpoAuth, S7PlusCertificate, S7PlusReturnValue,
+  S7PlusNetwork;
 
 const
   //: Default of TS7PlusConnection.MaxItemsPerRequest: the largest number of items a PLC took in
@@ -146,6 +147,14 @@ type
     //: S7-1513 FW2.9.2). Empty/nil when the PLC doesn't send them.
     FServerFingerprint:AnsiString;
     FServerChallenge:TBytes;
+    //: The bundled key to try when the PLC advertises only its key family (KeyCandidate),
+    //: whether this session uses it, the family such a PLC advertised to a session without a
+    //: candidate (-1: none), and whether the PLC refused the candidate (gijzelaerr/s7commplus #321).
+    FKeyCandidate:String;
+    FUsingKeyCandidate:Boolean;
+    FAdvertisedKeyFamily:Integer;
+    FKeyCandidateRejected:Boolean;
+    FKeyCandidateAccepted:Boolean;
     //: 24-byte key HarpoS7's DeriveSessionKey produces from the legitimation exchange -
     //: also the input to PostAuthLegitimation's challenge-solving step.
     FHarpoSessionKey:TBytes;
@@ -272,6 +281,9 @@ type
     function InitSSL:Boolean;
     function CreateSession:Boolean;
     function SetupSession:Boolean;
+    //: The fingerprint of the key the SessionKey handshake uses: the PLC's own, or KeyCandidate
+    //: when the PLC advertised only its family.
+    function SessionKeyFingerprint:String;
     //: V1-initial SessionKey handshake, post-SetupSession steps - see python-snap7's
     //: _session_activate: writes USINT(5) to address 323 on the session object. Required
     //: before any data operation on a PLC that needed the SecurityKey blob.
@@ -550,6 +562,12 @@ type
     //: PLC sends by default), with the ids. For diagnostics.
     function ReadObjectAllAttributes(RelationId:Cardinal; out Ids:TCardinalDynArray;
       out Values:TS7PlusAttrValues):Boolean;
+    //: The station name: the name of the CPU in the TIA project, e.g. 'PLC_1' (one EXPLORE of the CPU
+    //: object, see S7PlusNetwork); '' when the PLC sends none. False when the read fails.
+    function ReadStationName(out Name:String):Boolean;
+    //: The IP address, subnet mask, router and PROFINET device name of the interface X1 (one EXPLORE,
+    //: see S7PlusNetwork). False when the read fails or the reply does not carry them.
+    function ReadNetworkParameters(out Params:TS7PlusNetworkParameters):Boolean;
     //: Performs PLC password authentication (legitimation), required by some PLCs before
     //: SetMultiVariables/DB writes are accepted even though reads are open (a protection
     //: level configured in TIA Portal). Must be called after Connect, with TLS active.
@@ -670,6 +688,22 @@ type
     property SubscriptionsContainerObjectId:Cardinal read FSubscriptionsContainerObjectId;
     property ProtocolVersion:Byte read FProtocolVersion;
     property SessionSetupOK:Boolean read FSessionSetupOK;
+    //: A PLC without TLS that advertises only its key family ("00", "01" in attribute 233) and not
+    //: which key it holds takes the SessionKey of one of the family's bundled keys: KeyCandidate
+    //: is the fingerprint ("FF:HHHHHHHHHHHHHHHH") Connect tries with such a PLC. Without one,
+    //: Connect fails with AdvertisedKeyFamily set, so that the caller tries the candidates of
+    //: S7PlusHarpoKeys.FingerprintsForFamily, each on a new TCP connection; a full fingerprint
+    //: from the PLC wins over the candidate. (gijzelaerr/s7commplus #321)
+    property KeyCandidate:String read FKeyCandidate write FKeyCandidate;
+    //: The key family the PLC advertised without a key, when the last Connect failed for want of a
+    //: KeyCandidate; -1 otherwise.
+    property AdvertisedKeyFamily:Integer read FAdvertisedKeyFamily;
+    //: The last Connect failed because the PLC refused the SessionKey of KeyCandidate (or the
+    //: candidate is of another family than the PLC's).
+    property KeyCandidateRejected:Boolean read FKeyCandidateRejected;
+    //: The PLC took the SessionKey of KeyCandidate in the last Connect (even if the session failed
+    //: later, for another reason).
+    property KeyCandidateAccepted:Boolean read FKeyCandidateAccepted;
     //: Return value (VLQ64) parsed from the last GetMultiVariables/SetMultiVariables
     //: response; 0 means the PLC reported success on that request.
     property LastReturnValue:QWord read FLastReturnValue;
@@ -880,6 +914,7 @@ begin
   FMaxItemsPerRequest := S7PlusDefaultMaxItemsPerRequest;
   FCommPort := ACommPort;
   FDriverID := ADriverID;
+  FAdvertisedKeyFamily := -1;
   FSequenceNumber := 0;
   FSessionId := 0;
   FProtocolVersion := S7PlusVersion_V1;
@@ -1486,6 +1521,9 @@ var
   HasSessId:Boolean;
   ObjCount, i, c:Integer;
   ObjId:Cardinal;
+  Values233:TS7PlusBytesArray;
+  Text233:String;
+  Family233:TS7PlusHarpoKeyFamily;
 begin
   Result := false;
   Seq := NextSequenceNumber;
@@ -1574,9 +1612,17 @@ begin
 
   SetLength(FServerChallenge, 0);
   FServerFingerprint := '';
-  if ParseAttributeRawValue(BytesCopy(Response, 10+BodyOffset, Length(Response)-(10+BodyOffset)),
-                             S7PlusObjId_ServerCertificateFingerprint, RawAttrBytes) then
-    FServerFingerprint := StringOf(RawAttrBytes);
+  //233 is also the class name of other objects of the reply (ServerSession...): only a key
+  //fingerprint or a family-only key id is the session's key (gijzelaerr/s7commplus #321)
+  Values233 := ParseAttributeRawValues(BytesCopy(Response, 10+BodyOffset, Length(Response)-(10+BodyOffset)),
+                                       S7PlusObjId_ServerCertificateFingerprint);
+  for i:=0 to High(Values233) do begin
+    Text233 := StringOf(Values233[i]);
+    if IsKeyFingerprint(Text233) or ParseFamilyIdentifier(Text233, Family233) then begin
+      FServerFingerprint := Text233;
+      break;
+    end;
+  end;
   if ParseAttributeRawValue(BytesCopy(Response, 10+BodyOffset, Length(Response)-(10+BodyOffset)),
                              S7PlusObjId_ServerSessionRequest, RawAttrBytes) then
     FServerChallenge := RawAttrBytes;
@@ -1677,6 +1723,7 @@ var
   PublicKey, LegitBlob, SessionVersionEcho:TBytes;
   ClientKeyId:QWord;
   ClientKeyFlags:Cardinal;
+  Fingerprint:String;
 begin
   Result := false;
   if Length(FServerSessionVersion)=0 then exit;
@@ -1698,7 +1745,8 @@ begin
   //validated (session/browse/read/write, no legitimation needed). TLS already provides
   //its own server authentication (certificate), so the plaintext-only SessionKey
   //handshake is presumably specifically the substitute for that when TLS isn't used.
-  NeedsLegitimation := (not FTLSActive) and (FServerFingerprint<>'') and (Length(FServerChallenge)=20);
+  Fingerprint := SessionKeyFingerprint;
+  NeedsLegitimation := (not FTLSActive) and (Fingerprint<>'') and (Length(FServerChallenge)=20);
   if NeedsLegitimation then begin
     try
       //S7PlusRandomBytes (used throughout the Harpo key/blob generation) silently
@@ -1708,9 +1756,9 @@ begin
         if not S7PlusSSLLoad then
           raise Exception.Create('nao foi possivel carregar OpenSSL: '+S7PlusSSLLoadError);
       end;
-      ParseFingerprint(FServerFingerprint, Family, KeyId);
+      ParseFingerprint(Fingerprint, Family, KeyId);
       ServerKeyId := StrToQWord('$'+KeyId);
-      PublicKey := GetPublicKey(FServerFingerprint);
+      PublicKey := GetPublicKey(Fingerprint);
       if Family=hkfPLCSIM then begin
         //PLCSIM (key family 03): its own 216-byte blob (ECIES over P-256), and the
         //symmetric key descriptor names the session key, with the family's flags
@@ -1726,7 +1774,7 @@ begin
       FHarpoAuthPublicKey := PublicKey;
       FHarpoAuthFamily := Family;
       Debug(Format('SetupSession: blob de legitimacao construido (fingerprint=%s, %d bytes)',
-                   [FServerFingerprint, Length(LegitBlob)]));
+                   [Fingerprint, Length(LegitBlob)]));
     except
       on E:Exception do begin
         Debug('SetupSession: falha ao construir blob de legitimacao: '+E.Message);
@@ -2292,9 +2340,24 @@ end;
 // Public connect/disconnect
 //===========================================================================
 
+function TS7PlusConnection.SessionKeyFingerprint:String;
+begin
+  if FUsingKeyCandidate then
+    Result := FKeyCandidate
+  else
+    Result := FServerFingerprint;
+end;
+
 function TS7PlusConnection.Connect(const Password:AnsiString):Boolean;
+var
+  AdvertisedFamily, CandidateFamily:TS7PlusHarpoKeyFamily;
+  CandidateId:String;
 begin
   Result := false;
+  FAdvertisedKeyFamily := -1;
+  FKeyCandidateRejected := false;
+  FKeyCandidateAccepted := false;
+  FUsingKeyCandidate := false;
   FStreamLost := false;
   FSessionSetupOK := false;
   FWithIntegrityId := false;
@@ -2320,6 +2383,32 @@ begin
 
   if not CreateSession then exit; //frame header still says V1; TLS (if active) already wraps it
 
+  //A PLC without TLS that names only its key family, not its key: its SessionKey needs one of
+  //the family's bundled keys, and which one only the PLC knows - the caller tries them, each on
+  //a new connection (KeyCandidate). A full fingerprint from the PLC wins over the candidate.
+  if (not FTLSActive) and ParseFamilyIdentifier(FServerFingerprint, AdvertisedFamily) then begin
+    if FKeyCandidate='' then begin
+      FAdvertisedKeyFamily := Ord(AdvertisedFamily);
+      Debug(Format('Connect: o CLP anunciou so a familia %.2X da chave, sem a chave - '+
+                   'e preciso tentar as chaves conhecidas da familia (KeyCandidate).', [FAdvertisedKeyFamily]));
+      Disconnect;
+      exit;
+    end;
+    try
+      ParseFingerprint(FKeyCandidate, CandidateFamily, CandidateId);
+    except
+      CandidateFamily := AdvertisedFamily;
+      FKeyCandidateRejected := true;
+    end;
+    if FKeyCandidateRejected or (CandidateFamily<>AdvertisedFamily) then begin
+      FKeyCandidateRejected := true;
+      Debug(Format('Connect: a chave candidata %s nao e da familia %.2X do CLP.', [FKeyCandidate, Ord(AdvertisedFamily)]));
+      Disconnect;
+      exit;
+    end;
+    FUsingKeyCandidate := true;
+  end;
+
   //Previously gated on FTLSActive ("once TLS is active, subsequent PDUs use V2"), matching
   //both available references (C# and python-snap7) - but confirmed WRONG against a real
   //S7-1513 FW2.9.2/TIA Portal V15 capture: TIA escalates to V2 for SetupSession right after
@@ -2334,7 +2423,15 @@ begin
       //the PLC did not take the SessionKey: the session never switches to HMAC framing
       SetLength(FHarpoSessionKey, 0);
       SetLength(FHarpoAuthPublicKey, 0);
-    end;
+      if FUsingKeyCandidate then begin
+        //not this key: the caller tries the next one on a new connection
+        FKeyCandidateRejected := true;
+        Debug('Connect: o CLP recusou a chave candidata '+FKeyCandidate+'.');
+        Disconnect;
+        exit;
+      end;
+    end else
+      FKeyCandidateAccepted := FUsingKeyCandidate;
   end else begin
     FSessionSetupOK := false; //older FW band (Struct-314 SessionKey handshake) - not implemented yet
     Debug('Connect: PLC nao enviou ServerSessionVersion escalar - SetupSession pulado (SessionSetupOK=false).');
@@ -4557,6 +4654,29 @@ begin
   if not Result then
     Debug(Format('ReadObjectAttributes: $%.8x not found in the reply (%d bytes): %s',
                  [RelationId, Length(Resp), Copy(S7PlusHexStr(Resp), 1, 160)]));
+end;
+
+function TS7PlusConnection.ReadStationName(out Name:String):Boolean;
+var
+  Values:TS7PlusAttrValues;
+begin
+  Name := '';
+  Result := ReadObjectAttributes(S7PlusStationRid, [S7PlusStationNameAttribute], Values);
+  if Result then
+    Name := S7PlusStationNameOf(Values[0]);
+end;
+
+function TS7PlusConnection.ReadNetworkParameters(out Params:TS7PlusNetworkParameters):Boolean;
+var
+  Values:TS7PlusAttrValues;
+  Error:String;
+begin
+  Params := Default(TS7PlusNetworkParameters);
+  Result := ReadObjectAttributes(S7PlusNetworkParametersRid, [S7PlusNetworkParametersAttribute], Values);
+  if not Result then exit;
+  Result := S7PlusDecodeNetworkParameters(Values[0], Params, Error);
+  if not Result then
+    Debug('ReadNetworkParameters: '+Error);
 end;
 
 function TS7PlusConnection.ReadObjectAllAttributes(RelationId:Cardinal; out Ids:TCardinalDynArray;

@@ -88,6 +88,7 @@ type
     procedure ProgramObjectsOfEveryClassAreKept;
     procedure OnlyUdtAndFBTypesHaveAProgramObject;
     procedure TypeNamesAreFoundByTheirTypeRid;
+    procedure TheDBOfATechnologyObjectIsADB;
   end;
 
 implementation
@@ -876,6 +877,25 @@ begin
   AssertEquals('the DB list keeps only the DB', 1, Length(Blocks));
   AssertEquals('TestDB_Opt', Blocks[0].Name);
   AssertEquals(4, Blocks[0].Number);
+end;
+
+//gijzelaerr/s7commplus #324: a SpeedAxis in DB 333 is an object of class 4600, in the DB area
+procedure TTestS7PlusTypeInfo.TheDBOfATechnologyObjectIsADB;
+var
+  Objs:TS7PlusProgramObjectArray;
+  Blocks:TS7PlusDataBlockInfoArray;
+begin
+  SetLength(Objs, 3);
+  Objs[0].Rid := $8A0E0004; Objs[0].ClassId := S7PlusIds_DBClassRID; Objs[0].Name := 'Data';
+  Objs[1].Rid := $8A0E014D; Objs[1].ClassId := S7PlusIds_TechnologyObjectClassRID; Objs[1].Name := 'SpeedAxis';
+  Objs[2].Rid := $8A120003; Objs[2].ClassId := S7PlusIds_TechnologyObjectClassRID; Objs[2].Name := 'NotADB';
+  Blocks := S7PlusDataBlocksOf(Objs);
+  AssertEquals(2, Length(Blocks));
+  AssertEquals('Data', Blocks[0].Name);
+  AssertFalse(Blocks[0].TechnologyObject);
+  AssertEquals('SpeedAxis', Blocks[1].Name);
+  AssertEquals(333, Blocks[1].Number);
+  AssertTrue(Blocks[1].TechnologyObject);
 end;
 
 procedure TTestS7PlusTypeInfo.OnlyUdtAndFBTypesHaveAProgramObject;

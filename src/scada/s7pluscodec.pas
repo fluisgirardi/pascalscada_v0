@@ -128,6 +128,18 @@ function EncodePObject(RelationId, ClassId, ClassFlags, AttributeId:Cardinal; co
 //: Decodes a PValue (flags+datatype+value) to its raw big-endian bytes, regardless of type.
 function DecodePValueToBytes(const Data:TBytes; Offset:Integer; out Consumed:Integer):TBytes;
 
+type
+  TS7PlusBytesArray = array of TBytes;
+
+//: Reads a BLOB from its root id on (Offset is just past the [flags][datatype] header): the
+//: bytes it holds, its RootId and how many bytes it takes. Root ids 0 and 1 are plain BLOBs:
+//: [root][length][data]. A root id of 2 or more is a type-safe BLOB, with an 8-byte
+//: modification time and the BLOB flags (VLQ) before the length; with flags 0 no length follows
+//: but members, each a key (VLQ) and a PValue, up to a key 0 - the bytes returned are then the
+//: members as sent, without the key 0 (attribute 7921 of the CPU object of S7-1200 V4.7 and
+//: S7-1500 V2.9/V4.1). Raises on other flags or a BLOB cut short (gijzelaerr/s7commplus #322).
+function DecodeBlobElement(const Data:TBytes; Offset:Integer; out RootId:Cardinal; out Consumed:Integer):TBytes;
+
 //: Skips over a typed value (best-effort), returning the offset just past it.
 function SkipTypedValue(const Data:TBytes; Offset:Integer; DataType, Flags:Byte):Integer;
 
@@ -145,6 +157,10 @@ function ParseServerSessionVersion(const Payload:TBytes):TBytes;
 //: flags+datatype+data of ParseServerSessionVersion). Returns false if the attribute
 //: isn't present.
 function ParseAttributeRawValue(const Payload:TBytes; WantedAttrId:Cardinal; out RawValue:TBytes):Boolean;
+//: Every value of the attribute WantedAttrId in the payload, in order, decoded as
+//: ParseAttributeRawValue does (one attribute id can name different things in one reply: 233
+//: is the key fingerprint of the session and the class name of other objects).
+function ParseAttributeRawValues(const Payload:TBytes; WantedAttrId:Cardinal):TS7PlusBytesArray;
 
 implementation
 
@@ -738,14 +754,8 @@ begin
       Result := EncodeUInt32(val32);
     end;
     S7PlusType_BLOB: begin
-      DecodeUInt32VLQ(Data, Offset+Consumed, c); //BlobRootId - not needed here, just advancing
+      Result := DecodeBlobElement(Data, Offset+Consumed, val32, c);
       Consumed := Consumed+c;
-      Len := DecodeUInt32VLQ(Data, Offset+Consumed, c);
-      Consumed := Consumed+c;
-      SetLength(Result, Len);
-      if Len>0 then
-        Move(Data[Offset+Consumed], Result[0], Len);
-      Consumed := Consumed+Integer(Len);
     end;
     S7PlusType_WSTRING: begin
       Len := DecodeUInt32VLQ(Data, Offset+Consumed, c);
@@ -791,6 +801,64 @@ begin
   else
     raise Exception.CreateFmt('S7PlusCodec: unsupported PValue datatype: $%.2x',[DataType]);
   end;
+end;
+
+function DecodeBlobElement(const Data:TBytes; Offset:Integer; out RootId:Cardinal; out Consumed:Integer):TBytes;
+
+  function Slice(Start, Count:Integer):TBytes;
+  begin
+    SetLength(Result, Count);
+    if Count>0 then
+      Move(Data[Start], Result[0], Count);
+  end;
+
+var
+  c, Pos, Members:Integer;
+  BlobFlags, Len, Key:Cardinal;
+begin
+  SetLength(Result, 0);
+  if Offset>=Length(Data) then
+    raise Exception.Create('S7PlusCodec: BLOB cut short');
+  RootId := DecodeUInt32VLQ(Data, Offset, c);
+  Consumed := c;
+  if RootId>1 then begin
+    //type-safe: the modification time, then the BLOB flags
+    if Offset+Consumed+8>=Length(Data) then
+      raise Exception.Create('S7PlusCodec: type-safe BLOB header cut short');
+    Consumed := Consumed+8;
+    BlobFlags := DecodeUInt32VLQ(Data, Offset+Consumed, c);
+    Consumed := Consumed+c;
+    if BlobFlags=0 then begin
+      //members up to a key 0
+      Members := Offset+Consumed;
+      Pos := Members;
+      repeat
+        if Pos>=Length(Data) then
+          raise Exception.Create('S7PlusCodec: type-safe BLOB members cut short');
+        Key := DecodeUInt32VLQ(Data, Pos, c);
+        if Key=0 then begin
+          Result := Slice(Members, Pos-Members);
+          Consumed := Pos+c-Offset;
+          exit;
+        end;
+        Pos := Pos+c;
+        DecodePValueToBytes(Data, Pos, c);
+        Pos := Pos+c;
+      until false;
+    end;
+    //2 from S7-1500 V2.9, $83 (VLQ 81 03) from a CPU 1512SP F-1 V1.8.4 for the same alarm value;
+    //3 with this layout is not confirmed
+    if (BlobFlags<>2) and (BlobFlags<>3) and (BlobFlags<>$83) then
+      raise Exception.CreateFmt('S7PlusCodec: unsupported type-safe BLOB flags $%x', [BlobFlags]);
+  end;
+  if Offset+Consumed>=Length(Data) then
+    raise Exception.Create('S7PlusCodec: BLOB length cut short');
+  Len := DecodeUInt32VLQ(Data, Offset+Consumed, c);
+  Consumed := Consumed+c;
+  if Int64(Offset)+Consumed+Len>Length(Data) then
+    raise Exception.Create('S7PlusCodec: not enough data for a BLOB');
+  Result := Slice(Offset+Consumed, Len);
+  Consumed := Consumed+Integer(Len);
 end;
 
 function SkipTypedValue(const Data:TBytes; Offset:Integer; DataType, Flags:Byte):Integer;
@@ -870,12 +938,13 @@ begin
     end;
     S7PlusType_RID:
       Result := Result+4;
-    S7PlusType_BLOB: begin
-      DecodeUInt32VLQ(Data, Result, c); //BlobRootId
-      Result := Result+c;
-      Len := DecodeUInt32VLQ(Data, Result, c);
-      Result := Result+c+Integer(Len);
-    end;
+    S7PlusType_BLOB:
+      try
+        DecodeBlobElement(Data, Result, Len, c);
+        Result := Result+c;
+      except
+        Result := Length(Data); //best-effort: a BLOB that cannot be read ends the walk
+      end;
     S7PlusType_WSTRING: begin
       Len := DecodeUInt32VLQ(Data, Result, c);
       Result := Result+c+Integer(Len);
@@ -986,13 +1055,25 @@ end;
 
 function ParseAttributeRawValue(const Payload:TBytes; WantedAttrId:Cardinal; out RawValue:TBytes):Boolean;
 var
+  All:TS7PlusBytesArray;
+begin
+  All := ParseAttributeRawValues(Payload, WantedAttrId);
+  Result := Length(All)>0;
+  if Result then
+    RawValue := All[0]
+  else
+    SetLength(RawValue, 0);
+end;
+
+function ParseAttributeRawValues(const Payload:TBytes; WantedAttrId:Cardinal):TS7PlusBytesArray;
+var
+  RawValue:TBytes;
   Offset, c, i, Consumed:Integer;
   Tag:Byte;
   AttrId:Cardinal;
   Flags, DataType:Byte;
 begin
-  Result := false;
-  SetLength(RawValue, 0);
+  SetLength(Result, 0);
   Offset := 0;
   while Offset<Length(Payload) do begin
     Tag := Payload[Offset];
@@ -1008,9 +1089,16 @@ begin
       DataType := Payload[Offset+1];
 
       if AttrId=WantedAttrId then begin
-        RawValue := DecodePValueToBytes(Payload, Offset, Consumed);
-        Result := true;
-        exit;
+        //the values found so far stay good when a later one cannot be read (the first was
+        //all the old ParseAttributeRawValue ever read)
+        try
+          RawValue := DecodePValueToBytes(Payload, Offset, Consumed);
+        except
+          break;
+        end;
+        SetLength(Result, Length(Result)+1);
+        Result[High(Result)] := RawValue;
+        Offset := Offset+Consumed;
       end else
         Offset := SkipTypedValue(Payload, Offset+2, DataType, Flags);
 

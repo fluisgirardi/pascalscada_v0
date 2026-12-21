@@ -201,6 +201,9 @@ const
   S7PlusIds_ObjectOMSTypeInfoContainer  = 537;
   S7PlusIds_PLCProgramClassRID          = 2520;
   S7PlusIds_DBClassRID                  = 2574; //: ClassId of a DataBlock object in EXPLORE.
+  //: ClassId of the DB of a technology object (a SpeedAxis...), in the DB area like the others
+  //: (gijzelaerr/s7commplus #324).
+  S7PlusIds_TechnologyObjectClassRID    = 4600;
 
   //: Subscription classes (data change notifications).
   S7PlusIds_ClassSubscriptions           = 255;

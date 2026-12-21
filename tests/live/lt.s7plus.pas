@@ -50,7 +50,7 @@ uses
   Classes, SysUtils, Math, Types, fpcunit, testregistry,
   Tag, ProtocolTypes, PLCTagNumber, PLCString, PLCBlock, PLCBlockElement, PLCStruct, PLCStructElement, PLCStructString,
   PLCNumber, TagBit, tcp_udpport, S7PlusFamily, S7PlusConnection, S7PlusTypeInfo, S7PlusTypes, S7PlusTagPlan,
-  S7PlusBasket, S7PlusAlarms, S7PlusBlockHash;
+  S7PlusBasket, S7PlusAlarms, S7PlusBlockHash, S7PlusNetwork;
 
 type
   { TLiveCase }
@@ -76,6 +76,7 @@ type
     procedure RepeatedListsOfTheDBsAreNoChange;
     procedure ReadActiveAlarmsAnswersAndTheSessionLives;
     procedure AlarmSubscriptionIsAcceptedAndTheSessionLives;
+    procedure TheStationNameAndTheNetworkParametersAreRead;
   end;
 
   { TTestLiveReads }
@@ -648,6 +649,22 @@ begin
     TSink(GSink).Debug(Self, S7PlusAlarmToString(Alarms[i], S7PlusLang_English_US));
   end;
   AssertTrue('only one language', GDriver.ReadActiveAlarms([S7PlusLang_Portuguese_BR], Alarms)=ioOk);
+  AssertTrue('and the session is alive', GDriver.ListDataBlocks(GBlocks)=ioOk);
+end;
+
+//read-only (gijzelaerr/s7commplus #323): the CPU object and the interface X1; the name and the
+//addresses go to the log, and the IP read must be the one the test talks to
+procedure TTestLiveConnection.TheStationNameAndTheNetworkParametersAreRead;
+var
+  Name:String;
+  P:TS7PlusNetworkParameters;
+begin
+  AssertTrue('station name', GDriver.GetStationName(Name)=ioOk);
+  TSink(GSink).Debug(Self, 'station name: '+Name);
+  AssertTrue('network parameters', GDriver.GetNetworkParameters(P)=ioOk);
+  TSink(GSink).Debug(Self, Format('IP %s mask %s router %s device name %s',
+                                  [P.IPAddress, P.SubnetMask, P.Router, P.DeviceName]));
+  AssertEquals('the IP of the PLC', GHost, P.IPAddress);
   AssertTrue('and the session is alive', GDriver.ListDataBlocks(GBlocks)=ioOk);
 end;
 

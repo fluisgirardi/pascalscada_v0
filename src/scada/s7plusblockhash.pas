@@ -289,8 +289,12 @@ begin
   Result.BodyDescription := S7PlusDictOf(Values[9]);
   Result.BlockLanguage := WordOfAttr(Values[10]);
   Result.BlockNumber := WordOfAttr(Values[11]);
-  //2524 is a struct: 3448 the protection mode, 3449 the password (a fixed array of bytes)
-  if Values[12].Found then
+  //2524 is a struct: 3448 the protection mode, 3449 the password (a fixed array of bytes). The
+  //S7-1200 V4.7 and S7-1500 V1.8/V2.9/V4.1 send it for every block as a WORD instead, 0 when the
+  //block is not protected (gijzelaerr/s7commplus #324): the WORD is the mode
+  if Values[12].Found and (Values[12].Kind=akNumber) then
+    Result.KnowhowMode := Word(Values[12].Num)
+  else if Values[12].Found then
     for i:=0 to High(Values[12].Items) do begin
       k := Values[12].Items[i].Key;
       if (k=S7PlusAttr_KnowhowMode) and (Values[12].Items[i].Kind=akNumber) then

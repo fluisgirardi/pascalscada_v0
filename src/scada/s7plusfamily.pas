@@ -33,7 +33,7 @@ interface
 uses
   Classes, SysUtils, Types, pascalScadaMTPCPU, ProtocolDriver, ProtocolTypes, Tag, CommPort, CommTypes,
   S7PlusTypes, S7PlusConnection, S7PlusTypeInfo, PLCTagNumber, PLCBlock,
-  PLCString, S7PlusTagPlan, S7PlusAlarms, SyncObjs;
+  PLCString, S7PlusTagPlan, S7PlusAlarms, S7PlusNetwork, SyncObjs;
 
 //: Registers the Tag Builder tool of the S7CommPlus protocol (the design package does it,
 //: since the tool has forms) - see TS7CommPlusDriver.OpenTagEditor.
@@ -200,6 +200,9 @@ type
     FAuthPending:Boolean;       //Username/Password changed: log in again once they settle
     FAuthChangedAt:QWord;
     FSessionTainted:Boolean;    //a login was refused on this session: the PLC takes no second one on it
+    //The bundled key the PLC took when it advertised only its key family (gijzelaerr/s7commplus #321):
+    //tried first on the next connections, so the probe runs once per driver.
+    FConfirmedKeyCandidate:String;
 
     FScanList:array of TS7PlusScanEntry;
     FDBCache:array of TS7PlusDBCacheEntry;
@@ -315,6 +318,9 @@ type
     property Connection:TS7PlusConnection read FConnection;
     //: (moved from private to protected so the download subclass can open the session first).
     function EnsureConnected:Boolean;
+    //: Connect, and when the PLC advertises only its key family, the bundled keys of the family
+    //: one by one, each on a new TCP connection, until the PLC takes one.
+    procedure ConnectWithKeyFallback;
     function CompositeWriteSize(SoftDataType:Byte):Integer;
     //: Appends to Items one write per writable member of a whole-DB/area entry, each cut out
     //: of Values (the tag's bytes, laid out like ReadComposite assembles them) at its
@@ -446,6 +452,15 @@ type
     //: Every attribute an EXPLORE of the object returns by default (with no attribute list), with the ids.
     function ReadObjectAllAttributes(RelationId:Cardinal; out Ids:TCardinalDynArray;
       out Values:TS7PlusAttrValues):TProtocolIOResult;
+    //: The station name: the name of the CPU in the TIA project, e.g. 'PLC_1'; '' when the PLC sends
+    //: none (experimental, see S7PlusNetwork).
+    function GetStationName(out Name:String):TProtocolIOResult;
+    //: The IP address, subnet mask, router and PROFINET device name of the interface X1 of the PLC
+    //: (experimental, see S7PlusNetwork). The MAC address is not in the reply.
+    function GetNetworkParameters(out Params:TS7PlusNetworkParameters):TProtocolIOResult;
+    //: The bundled key the PLC took when it advertised only its key family and not its key
+    //: ('' when it never did): found by trying the family's keys, tried first on the next connections.
+    property ConfirmedKeyCandidate:String read FConfirmedKeyCandidate;
     //: Every object of the PLC program tree (not only the DBs), with its RID, class and name.
     function ListProgramObjects(out Objects:TS7PlusProgramObjectArray):TProtocolIOResult;
     //: The raw payload of an EXPLORE of ExploreId (AttrIds empty: what the PLC returns by default).
@@ -677,7 +692,7 @@ function S7PlusPickFillers(const Candidates:TS7PlusFillCandidateArray; ItemsLeft
 implementation
 
 uses
-  pscadalog;
+  pscadalog, S7PlusHarpoKeys;
 
 var
   S7PlusTagBuilderEditor:TOpenTagEditor = nil;
@@ -818,7 +833,7 @@ begin
     //same TCP connection would read the leftovers of the old one
     if FConnection.StreamLost then
       if not RestartSession then exit;
-    FConnection.Connect(FPassword);
+    ConnectWithKeyFallback;
   end;
 
   Result := FConnection.Connected;
@@ -957,6 +972,53 @@ begin
       FScanList[i].LastResult := ioNullDriver;
       FScanList[i].LastResolveAttempt := 0;     //resolve it again at once
     end;
+end;
+
+procedure TS7CommPlusDriver.ConnectWithKeyFallback;
+var
+  Family:TS7PlusHarpoKeyFamily;
+  Excluded, KeyId:String;
+  Candidates:TStringArray;
+  i:Integer;
+begin
+  FConnection.KeyCandidate := FConfirmedKeyCandidate;
+  FConnection.Connect(FPassword);
+  if FConnection.Connected then exit;
+
+  Excluded := '';
+  if FConnection.KeyCandidateRejected and (FConfirmedKeyCandidate<>'') then begin
+    //the key it took before is refused now: the others of its family
+    Excluded := FConfirmedKeyCandidate;
+    FConfirmedKeyCandidate := '';
+    try
+      ParseFingerprint(Excluded, Family, KeyId);
+    except
+      exit;
+    end;
+  end else if FConnection.AdvertisedKeyFamily>=0 then
+    Family := TS7PlusHarpoKeyFamily(FConnection.AdvertisedKeyFamily)
+  else
+    exit; //another failure: no key would change it
+
+  Candidates := FingerprintsForFamily(Family);
+  for i:=0 to High(Candidates) do begin
+    if Candidates[i]=Excluded then continue;
+    //the PLC takes one SessionKey per connection
+    if not RestartSession then exit;
+    ConnDebug(Self, Format('ConnectWithKeyFallback: tentando a chave %s (%d de %d).', [Candidates[i], i+1, Length(Candidates)]));
+    FConnection.KeyCandidate := Candidates[i];
+    FConnection.Connect(FPassword);
+    if FConnection.KeyCandidateAccepted then begin
+      FConfirmedKeyCandidate := Candidates[i];
+      ConnDebug(Self, 'ConnectWithKeyFallback: o CLP aceitou a chave '+Candidates[i]+'.');
+      exit;
+    end;
+    if not FConnection.KeyCandidateRejected then
+      exit; //the connection failed for another reason
+  end;
+  FConnection.KeyCandidate := '';
+  ConnDebug(Self, Format('ConnectWithKeyFallback: o CLP recusou todas as %d chaves da familia %.2X.',
+                         [Length(Candidates), Ord(Family)]));
 end;
 
 function TS7CommPlusDriver.RestartSession:Boolean;
@@ -3003,6 +3065,42 @@ begin
       exit;
     end;
     if FConnection.ReadObjectAllAttributes(RelationId, Ids, Values) then
+      Result := ioOk
+    else
+      Result := FailResult;
+  finally
+    UnlockDriverIO;
+  end;
+end;
+
+function TS7CommPlusDriver.GetStationName(out Name:String):TProtocolIOResult;
+begin
+  Name := '';
+  LockDriverIO;
+  try
+    if not EnsureConnected then begin
+      Result := FailResult;
+      exit;
+    end;
+    if FConnection.ReadStationName(Name) then
+      Result := ioOk
+    else
+      Result := FailResult;
+  finally
+    UnlockDriverIO;
+  end;
+end;
+
+function TS7CommPlusDriver.GetNetworkParameters(out Params:TS7PlusNetworkParameters):TProtocolIOResult;
+begin
+  Params := Default(TS7PlusNetworkParameters);
+  LockDriverIO;
+  try
+    if not EnsureConnected then begin
+      Result := FailResult;
+      exit;
+    end;
+    if FConnection.ReadNetworkParameters(Params) then
       Result := ioOk
     else
       Result := FailResult;

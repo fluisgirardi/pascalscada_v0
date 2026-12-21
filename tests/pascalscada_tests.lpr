@@ -36,6 +36,7 @@ uses
   ut.s7pluscertificate,
   ut.s7plusclientcert,
   ut.s7plusharpoplcsim,
+  ut.s7plusnetwork,
   ut.s7plustypeinfo,
   ut.s7family,
   ut.protocoldriver,

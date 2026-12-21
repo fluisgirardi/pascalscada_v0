@@ -39,6 +39,7 @@ type
     procedure ADictionaryGoesInKeyOrderAndTheHiddenBodyKeysAreLeftOut;
     procedure AUDTHasOnlyTheDataInterfaceAttributes;
     procedure TheInputIsBuiltFromTheAttributesRead;
+    procedure AKnowhowProtectionSentAsAWordIsTheMode;
     procedure TheAttributesOfAnObjectAreReadFromAReply;
     procedure AnObjectThatIsNotInTheReplyIsAnError;
     procedure EveryAttributeOfAnObjectCanBeListed;
@@ -188,6 +189,23 @@ begin
   AssertEquals(1, I.BlockNumber);
   AssertEquals('07', S7PlusHex(I.KnowhowPassword));
   AssertEquals('an attribute the PLC lacks is empty', 0, Length(I.TypeInfo));
+end;
+
+//gijzelaerr/s7commplus #324: S7-1200 V4.7 and S7-1500 V1.8/V2.9/V4.1 send 2524 as a WORD, 0 when
+//the block is not protected, instead of the struct
+procedure TTestS7PlusBlockHash.AKnowhowProtectionSentAsAWordIsTheMode;
+var
+  V:TS7PlusAttrValues;
+  I:TS7PlusBlockHashInput;
+begin
+  SetLength(V, Length(S7PlusBlockHashAttrIds));
+  V[12].Found := true; V[12].Kind := akNumber; V[12].Num := 0;
+  I := S7PlusBlockHashInputFromAttrs('A', V, true);
+  AssertEquals('not protected', 0, I.KnowhowMode);
+  AssertEquals(0, Length(I.KnowhowPassword));
+  V[12].Num := 1;
+  I := S7PlusBlockHashInputFromAttrs('A', V, true);
+  AssertEquals('protected', 1, I.KnowhowMode);
 end;
 
 //a reply as the PLC sends it: ReturnValue 0, ExploreId, an IntegrityId, then the object

@@ -30,7 +30,7 @@
         <PackageName Value="pascalscada"/>
       </Item1>
     </RequiredPackages>
-    <Units Count="71">
+    <Units Count="72">
       <Unit0>
         <Filename Value="pascalscada_tests.lpr"/>
         <IsPartOfProject Value="True"/>
@@ -332,6 +332,11 @@
         <IsPartOfProject Value="True"/>
         <UnitName Value="ut.s7plusharpoplcsim"/>
       </Unit70>
+      <Unit71>
+        <Filename Value="ut.s7plusnetwork.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="ut.s7plusnetwork"/>
+      </Unit71>
     </Units>
   </ProjectOptions>
   <CompilerOptions>
