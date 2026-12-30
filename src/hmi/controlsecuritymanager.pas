@@ -20,6 +20,8 @@ type
     destructor Destroy; override;
     function   Login(Userlogin, Userpassword: UTF8String; var UID: Integer):Boolean; overload;
     function   Login:Boolean; overload;
+    //: Login without password of a user another system already authenticated; see TBasicUserManagement.LoginTrusted. False with no user management.
+    function   LoginTrusted(const aUserLogin:UTF8String; aUID:Integer; const aSource:UTF8String):Boolean;
 
     procedure  Logout;
     procedure  Manage;
@@ -427,6 +429,15 @@ function TControlSecurityManager.Login(Userlogin, Userpassword: UTF8String; var 
 begin
   if FUserManagement<>nil then
     Result:=TBasicUserManagement(FUserManagement).Login(Userlogin,Userpassword,UID)
+  else
+    Result:=false;
+end;
+
+function TControlSecurityManager.LoginTrusted(const aUserLogin: UTF8String;
+  aUID: Integer; const aSource: UTF8String): Boolean;
+begin
+  if FUserManagement<>nil then
+    Result:=TBasicUserManagement(FUserManagement).LoginTrusted(aUserLogin, aUID, aSource)
   else
     Result:=false;
 end;

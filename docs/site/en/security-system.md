@@ -22,7 +22,7 @@ THMIEdit.Enabled := (answer) and (the Enabled you set)
 ```
 
 * When a `SecurityCode` is assigned, the control calls `ValidateSecurityCode` (the user manager may reject unknown codes by raising an exception) and `RegisterSecurityCode` (so the manager can list the codes used by the application, which the user managers use to build their permission screens).
-* **Login**: `GetControlSecurityManager.Login` opens the standard authentication dialog (user and password, or an RFID card if a reader is attached). If the password is right, the manager re-evaluates every control (`UpdateControls`). After `LoginRetries` wrong attempts the dialog freezes for `LoginFrozenTime` milliseconds. `Login(user, password, uid)` does the same without a dialog.
+* **Login**: `GetControlSecurityManager.Login` opens the standard authentication dialog (user and password, or an RFID card if a reader is attached). If the password is right, the manager re-evaluates every control (`UpdateControls`). After `LoginRetries` wrong attempts the dialog freezes for `LoginFrozenTime` milliseconds. `Login(user, password, uid)` does the same without a dialog, and `LoginTrusted(login, uid, source)` logs in, without a password, a user another system already authenticated — see [Login without password](#trusted).
 * **Logout**: `GetControlSecurityManager.Logout` — every control with a code is disabled again.
 * From code, `CanAccess(code)` returns whether the current user has access, and `TryAccess(code)` raises an exception if not — handy at the top of a procedure that must not run without permission.
 
@@ -171,10 +171,9 @@ When **another system already authenticated the user** — for example a LazWebD
 
 ```pascal
 if WDSession.IdentityVerified then        // the identity came over the keyed IPC
-  if not Users.LoginTrusted(WDSession.UserName,
-                            StrToIntDef(WDSession.UserId, -1),
-                            'webdesktop') then
-    Users.Login;                           // inactive account / UID mismatch: ask for the password
+  if not GetControlSecurityManager.LoginTrusted(WDSession.UserName,
+             StrToIntDef(WDSession.UserId, -1), 'webdesktop') then
+    GetControlSecurityManager.Login;  // inactive account / UID mismatch: ask for the password
 
 procedure TForm1.UsersCheckTrustedUser(const aUserLogin: UTF8String;
   aUID: Integer; const aSource: UTF8String; var ValidUser: Boolean);

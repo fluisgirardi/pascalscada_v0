@@ -181,6 +181,8 @@ type
     procedure TheManagerIsASingleInstance;
     procedure AnEmptyCodeGoesThroughTheManagerWithoutAsking;
     procedure TheManagerDelegatesThePermissionToTheUserManagement;
+    procedure TheManagerDelegatesTheTrustedLogin;
+    procedure WithNoUserManagementTheManagerRefusesTheTrustedLogin;
     procedure TryAccessRaisesWhenThePermissionIsDenied;
     procedure TryAccessIsSilentWhenThePermissionIsGranted;
     procedure WithNoUserManagementTheManagerAllowsEverything;
@@ -846,6 +848,29 @@ begin
   FUsers.Login('fabio', 'segredo', uid);
 
   GetControlSecurityManager.TryAccess('abrir_valvula');
+end;
+
+procedure TTestUserManagement.TheManagerDelegatesTheTrustedLogin;
+begin
+  FUsers.OnCheckTrustedUser:=@AnswerTrustedUser;
+
+  AssertFalse('o gerenciador repassa a recusa',
+              GetControlSecurityManager.LoginTrusted('fabio', 8, 'webdesktop'));
+  AssertTrue('o gerenciador repassa o aceite',
+             GetControlSecurityManager.LoginTrusted('fabio', 7, 'webdesktop'));
+
+  AssertEquals('o evento foi consultado as duas vezes', 2, FTrustedCalls);
+  AssertTrue('usuario logado', FUsers.UserLogged);
+  AssertEquals('login', 'fabio', GetControlSecurityManager.GetCurrentUserlogin);
+  AssertEquals('origem', 'webdesktop', FUsers.LoginSource);
+end;
+
+procedure TTestUserManagement.WithNoUserManagementTheManagerRefusesTheTrustedLogin;
+begin
+  //sem gerenciador de usuarios nao ha' a quem perguntar: ninguem entra
+  FreeAndNil(FUsers);
+
+  AssertFalse('recusado', GetControlSecurityManager.LoginTrusted('fabio', 7, 'webdesktop'));
 end;
 
 procedure TTestUserManagement.WithNoUserManagementTheManagerAllowsEverything;

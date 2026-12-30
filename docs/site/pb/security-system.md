@@ -22,7 +22,7 @@ THMIEdit.Enabled := (resposta) and (Enabled que você definiu)
 ```
 
 * Ao atribuir um `SecurityCode`, o controle chama `ValidateSecurityCode` (o gerenciador de usuários pode recusar códigos desconhecidos levantando uma exceção) e `RegisterSecurityCode` (para o gerenciador poder listar os códigos usados pela aplicação, o que os gerenciadores de usuários usam para montar as telas de permissões).
-* **Login**: `GetControlSecurityManager.Login` abre o diálogo padrão de autenticação (usuário e senha, ou cartão RFID se houver um leitor ligado). Se a senha estiver certa, o gerenciador reavalia todos os controles (`UpdateControls`). Depois de `LoginRetries` tentativas erradas o diálogo trava por `LoginFrozenTime` milissegundos. `Login(usuario, senha, uid)` faz o mesmo sem diálogo.
+* **Login**: `GetControlSecurityManager.Login` abre o diálogo padrão de autenticação (usuário e senha, ou cartão RFID se houver um leitor ligado). Se a senha estiver certa, o gerenciador reavalia todos os controles (`UpdateControls`). Depois de `LoginRetries` tentativas erradas o diálogo trava por `LoginFrozenTime` milissegundos. `Login(usuario, senha, uid)` faz o mesmo sem diálogo, e `LoginTrusted(login, uid, origem)` faz o login sem senha de um usuário que outro sistema já autenticou — veja [Login sem senha](#trusted).
 * **Logout**: `GetControlSecurityManager.Logout` — todos os controles com código voltam a ficar desabilitados.
 * Em código, `CanAccess(código)` retorna se o usuário atual tem acesso, e `TryAccess(código)` levanta uma exceção se não tiver — útil no início de um procedimento que não deve rodar sem permissão.
 
@@ -171,10 +171,9 @@ Quando **outro sistema já autenticou o usuário** — por exemplo uma sessão d
 
 ```pascal
 if WDSession.IdentityVerified then        // identidade veio pelo IPC com chave
-  if not Users.LoginTrusted(WDSession.UserName,
-                            StrToIntDef(WDSession.UserId, -1),
-                            'webdesktop') then
-    Users.Login;                           // conta inativa / UID não confere: pede a senha
+  if not GetControlSecurityManager.LoginTrusted(WDSession.UserName,
+             StrToIntDef(WDSession.UserId, -1), 'webdesktop') then
+    GetControlSecurityManager.Login;  // conta inativa / UID não confere: pede a senha
 
 procedure TForm1.UsersCheckTrustedUser(const aUserLogin: UTF8String;
   aUID: Integer; const aSource: UTF8String; var ValidUser: Boolean);
