@@ -171,7 +171,7 @@ TPLCBlock<img alt="plcblock" src="http://www.pascalscada.com/wp-content/uploads/
 TPLCString<img alt="plcstring" src="http://www.pascalscada.com/wp-content/uploads/2016/08/plcstring.png"/></td>
 <td>
 <p>LongAddress — the Logix tag name (e.g. <code>Motor1.Speed</code>, <code>MyString.DATA</code> for a STRING)</p></td>
-<td>Symbolic addressing, as in TIA Portal/Studio 5000: there is no memory offset to configure. Dedicated page in preparation.</td>
+<td>Symbolic addressing, as in TIA Portal/Studio 5000: there is no memory offset to configure. <code>RoutePath</code> is the CIP route from the Ethernet module to the CPU, in port,address pairs: <code>1,0</code> (default, backplane slot 0), <code>1,3</code> for a CPU in slot 3, <code>1,2,2,192.168.10.5,1,0</code> to cross into another chassis, empty for a Micro800. <code>LargeForwardOpen</code> (default on) asks for a 4002-byte connection, which puts many more tags in each request, and falls back by itself to the 504-byte one when the PLC refuses it; <code>ConnectionSize</code> tells which one was opened. Dedicated page in preparation.</td>
 </tr>
 </tbody>
 </table>

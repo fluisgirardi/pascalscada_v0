@@ -67,6 +67,8 @@ type
     procedure DoScanRead(Sender:TObject; var NeedSleep:LongInt); override;
   public
     function ReadNow(const aTag:AnsiString; aSize:LongInt; out aValues:TArrayOfDouble):TProtocolIOResult;
+    //: a conexao TCP caiu: sessao e conexao CIP esquecidas / the TCP link dropped: CIP session and connection forgotten
+    procedure LoseTheLink;
     function WriteNow(const aTag:AnsiString; const aValues:array of Double):TProtocolIOResult;
   end;
 
@@ -82,8 +84,10 @@ type
     FPort:TFakeCommPort;
     FDrv:TLGXProbe;
     procedure QueueRegSession(aHandle:LongWord);
-    procedure QueueForwardOpen(aConnID:LongWord);
+    procedure QueueForwardOpen(aConnID:LongWord; aService:Byte = $db);
     procedure QueueShortForwardOpen;
+    procedure QueueRefusal(const aCIP:String);
+    function  ForwardOpenSent(aWrite:Integer):BYTES;
     procedure QueueRegAndFO;
     procedure QueueReadReply(aStatus:Byte; aDataType:Word; const aData:array of Byte);
     procedure QueueWriteFragReply(aStatus:Byte);
@@ -105,6 +109,39 @@ type
     procedure AWriteDiscoversTheTypeThenWrites;
     procedure ABoolWriteUsesTheWriteTagService;
     procedure AWriteErrorStatusBecomesTheMappedResult;
+
+    //Large Forward Open e rota / Large Forward Open and route
+    procedure ALargeForwardOpenIsTriedFirst;
+    procedure ARefusedLargeFallsBackToTheNormalForwardOpen;
+    procedure ARefusalWithAFailureBodyAlsoFallsBack;
+    procedure ARefusedLargeIsNotTriedAgain;
+    procedure TwoSilentLargeAttemptsGiveUpOnLarge;
+    procedure WithLargeForwardOpenOffOnlyTheNormalIsSent;
+    procedure TheNormalForwardOpenKeepsItsLayout;
+    procedure TheRouteGoesInTheConnectionPath;
+    procedure ChangingTheRouteOpensANewConnection;
+    procedure AnEmptyRouteGoesStraightToTheMessageRouter;
+    procedure AReplyOfTheOtherServiceIsNotAConnection;
+  end;
+
+  { TTestLGXRoute }
+
+  //a rota CIP ate a CPU / the CIP route to the CPU
+  TTestLGXRoute = class(TTestCase)
+  private
+    function Route(const aRoute:String):BYTES;
+  published
+    procedure AnEmptyRouteIsAnEmptyPath;
+    procedure BackplaneSlotZero;
+    procedure SpacesAreIgnored;
+    procedure AnIPAddressIsAnExtendedLink;
+    procedure AnOddExtendedLinkIsPadded;
+    procedure AMultiHopRouteIsConcatenated;
+    procedure APortFromFifteenOnIsExtended;
+    procedure ALinkAbove255IsExtended;
+    procedure InvalidRoutesAreRefused;
+    procedure TheDriverStartsOnSlotZeroWithLarge;
+    procedure AnInvalidRoutePropertyRaisesAndKeepsTheOldOne;
   end;
 
   { TTestLGXDriver }
@@ -381,6 +418,11 @@ begin
   NeedSleep:=500;
 end;
 
+procedure TLGXProbe.LoseTheLink;
+begin
+  PortDisconnected(Self);
+end;
+
 function TLGXProbe.ReadNow(const aTag:AnsiString; aSize:LongInt; out aValues:TArrayOfDouble):TProtocolIOResult;
 var
   tr:TTagRec;
@@ -456,13 +498,13 @@ begin
   end;
 end;
 
-function ForwardOpenCIP(aConnID:LongWord):BYTES;
+function ForwardOpenCIP(aConnID:LongWord; aService:Byte):BYTES;
 begin
-  //servico $d4, status 0, e a resposta de sucesso: OT_ConnID e o resto zerado
-  //service $d4, status 0, and the success reply: OT_ConnID and the rest zeroed
+  //servico ($d4 ou $db), status 0, e a resposta de sucesso: OT_ConnID e o resto zerado
+  //service ($d4 or $db), status 0, and the success reply: OT_ConnID and the rest zeroed
   SetLength(Result, 4+26);
   FillChar(Result[0], Length(Result), 0);
-  Result[0]:=$d4;
+  Result[0]:=aService;
   PLongWord(@Result[4])^:=aConnID; //OT_ConnID
 end;
 
@@ -497,15 +539,33 @@ begin
   end;
 end;
 
-procedure TTestLGXOverAPort.QueueForwardOpen(aConnID:LongWord);
+procedure TTestLGXOverAPort.QueueForwardOpen(aConnID:LongWord; aService:Byte);
 begin
-  FPort.QueueResponse(FrameSendRR(ForwardOpenCIP(aConnID)));
+  FPort.QueueResponse(FrameSendRR(ForwardOpenCIP(aConnID, aService)));
+end;
+
+procedure TTestLGXOverAPort.QueueRefusal(const aCIP:String);
+begin
+  FPort.QueueResponse(FrameSendRR(BytesOf(aCIP)));
+end;
+
+//o CIP de um Forward Open enviado: depois do cabecalho (24), interface e
+//timeout (6), contagem de itens (2), item nulo (4) e cabecalho do item nao
+//conectado (4) = 40
+//the CIP of a Forward Open sent: after the header (24), interface and timeout
+//(6), item count (2), null item (4) and unconnected item header (4) = 40
+function TTestLGXOverAPort.ForwardOpenSent(aWrite:Integer):BYTES;
+var
+  f:BYTES;
+begin
+  f:=FPort.WrittenFrame(aWrite);
+  Result:=Copy(f, 40, Length(f)-40);
 end;
 
 procedure TTestLGXOverAPort.QueueShortForwardOpen;
 begin
-  //um quadro curto demais: o driver espera 70 bytes e desiste da conexao
-  //a frame too short: the driver expects 70 bytes and gives up on the connection
+  //um quadro curto demais, sem nem o cabecalho inteiro: o driver desiste da conexao
+  //a frame too short, not even the whole header: the driver gives up on the connection
   FPort.QueueResponse(BytesOf('6F 00 00 00 04 03 02 01 00 00'));
 end;
 
@@ -683,6 +743,325 @@ begin
   AssertEquals(Ord(ioObjectNotExists), Ord(FDrv.WriteNow('MyTag', [42,0,0,0])));
 end;
 
+//---- Large Forward Open e rota / Large Forward Open and route ----------------
+
+procedure TTestLGXOverAPort.ALargeForwardOpenIsTriedFirst;
+var
+  v:TArrayOfDouble;
+  fo:BYTES;
+begin
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [42,0,0,0]);
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('MyTag', 4, v)));
+
+  fo:=ForwardOpenSent(1);
+  // $5B, caminho do gerenciador de conexoes (20 06 24 01)
+  // $5B, connection manager path (20 06 24 01)
+  AssertBytesEqual('servico e caminho', BytesOf('5B 02 20 06 24 01'), Copy(fo, 0, 6));
+  //parametros em DWORD: ponto a ponto, variavel, 4002 bytes
+  //parameters as DWORD: point to point, variable, 4002 bytes
+  AssertEquals('O->T', $42000FA2, PLongWord(@fo[6+26])^);
+  AssertEquals('T->O', $42000FA2, PLongWord(@fo[6+34])^);
+  AssertEquals('transporte', $A3, fo[6+38]);
+  AssertEquals('3 palavras de caminho', 3, fo[6+39]);
+  AssertBytesEqual('rota 1,0 e o roteador', BytesOf('01 00 20 02 24 01'), Copy(fo, 6+40, 6));
+  AssertEquals('nada depois do caminho', 6+46, Length(fo));
+  AssertEquals('conexao grande', 4002, FDrv.ConnectionSize);
+end;
+
+procedure TTestLGXOverAPort.ARefusedLargeFallsBackToTheNormalForwardOpen;
+var
+  v:TArrayOfDouble;
+begin
+  // $08: servico nao suportado, sem corpo de falha
+  // $08: service not supported, no failure body
+  QueueRegSession($01020304);
+  QueueRefusal('DB 00 08 00');
+  QueueForwardOpen($11223344, $d4);
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [42,0,0,0]);
+
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('MyTag', 4, v)));
+  AssertEquals('reg, large, normal, leitura', 4, FPort.WriteCount);
+  AssertEquals('o primeiro e o large', $5B, ForwardOpenSent(1)[0]);
+  AssertEquals('o segundo e o normal', $54, ForwardOpenSent(2)[0]);
+  AssertEquals('conexao normal', 504, FDrv.ConnectionSize);
+  AssertEquals('o valor', 42, v[0], 0);
+end;
+
+procedure TTestLGXOverAPort.ARefusalWithAFailureBodyAlsoFallsBack;
+var
+  v:TArrayOfDouble;
+begin
+  // $01 com status estendido $0109 (tamanho de conexao invalido) e o corpo de
+  //falha: serial, vendor, serial do originador, tamanho restante, reservado
+  // $01 with extended status $0109 (invalid connection size) and the failure
+  //body: serial, vendor, originator serial, remaining size, reserved
+  QueueRegSession($01020304);
+  QueueRefusal('DB 00 01 01 09 01  89 67 06 04 32 54 76 98 00 00');
+  QueueForwardOpen($11223344, $d4);
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [7,0,0,0]);
+
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('MyTag', 4, v)));
+  AssertEquals('conexao normal', 504, FDrv.ConnectionSize);
+  AssertEquals('tudo consumido', 0, FPort.PendingResponses);
+end;
+
+procedure TTestLGXOverAPort.ARefusedLargeIsNotTriedAgain;
+var
+  v:TArrayOfDouble;
+begin
+  QueueRegSession($01020304);
+  QueueRefusal('DB 00 08 00');
+  QueueForwardOpen($11223344, $d4);
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [1,0,0,0]);
+  FDrv.ReadNow('MyTag', 4, v);
+
+  //a conexao cai e volta: so' o normal / the link drops and comes back: normal only
+  //(as respostas de mentira levam sempre a sessao $01020304)
+  //(the fake replies always carry session $01020304)
+  FDrv.LoseTheLink;
+  QueueRegSession($01020304);
+  QueueForwardOpen($11223345, $d4);
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [2,0,0,0]);
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('MyTag', 4, v)));
+
+  AssertEquals('4 + reg, normal, leitura', 7, FPort.WriteCount);
+  AssertEquals('so o normal', $54, ForwardOpenSent(5)[0]);
+end;
+
+procedure TTestLGXOverAPort.TwoSilentLargeAttemptsGiveUpOnLarge;
+var
+  v:TArrayOfDouble;
+begin
+  //um equipamento que nao responde ao $5B: na terceira vez vai direto ao normal
+  //a device that does not answer $5B: the third time goes straight to normal
+  QueueRegSession($01020304);
+  FPort.QueueTimeout;
+  AssertTrue('primeira falhou', FDrv.ReadNow('MyTag', 4, v)<>ioOk);
+  FPort.QueueTimeout;
+  AssertTrue('segunda falhou', FDrv.ReadNow('MyTag', 4, v)<>ioOk);
+
+  QueueForwardOpen($11223344, $d4);
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [3,0,0,0]);
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('MyTag', 4, v)));
+  AssertEquals('reg, large, large, normal, leitura', 5, FPort.WriteCount);
+  AssertEquals('o terceiro e o normal', $54, ForwardOpenSent(3)[0]);
+end;
+
+procedure TTestLGXOverAPort.WithLargeForwardOpenOffOnlyTheNormalIsSent;
+var
+  v:TArrayOfDouble;
+begin
+  FDrv.LargeForwardOpen:=false;
+  QueueRegSession($01020304);
+  QueueForwardOpen($11223344, $d4);
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [42,0,0,0]);
+
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('MyTag', 4, v)));
+  AssertEquals('reg, normal, leitura', 3, FPort.WriteCount);
+  AssertEquals('normal', $54, ForwardOpenSent(1)[0]);
+end;
+
+procedure TTestLGXOverAPort.TheNormalForwardOpenKeepsItsLayout;
+var
+  v:TArrayOfDouble;
+  fo:BYTES;
+begin
+  FDrv.LargeForwardOpen:=false;
+  QueueRegSession($01020304);
+  QueueForwardOpen($11223344, $d4);
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [42,0,0,0]);
+  FDrv.ReadNow('MyTag', 4, v);
+
+  fo:=ForwardOpenSent(1);
+  //parametros em WORD: $4200 + 504 = $43F8, como antes
+  //parameters as WORD: $4200 + 504 = $43F8, as before
+  AssertEquals('O->T', $43F8, PWord(@fo[6+26])^);
+  AssertEquals('T->O', $43F8, PWord(@fo[6+32])^);
+  AssertEquals('transporte', $A3, fo[6+34]);
+  AssertEquals('3 palavras de caminho', 3, fo[6+35]);
+  AssertBytesEqual('rota 1,0 e o roteador', BytesOf('01 00 20 02 24 01'), Copy(fo, 6+36, 6));
+end;
+
+procedure TTestLGXOverAPort.TheRouteGoesInTheConnectionPath;
+var
+  v:TArrayOfDouble;
+  fo:BYTES;
+begin
+  FDrv.RoutePath:='1,2,2,10.0.0.12,1,3';
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [42,0,0,0]);
+  FDrv.ReadNow('MyTag', 4, v);
+
+  fo:=ForwardOpenSent(1);
+  //01 02 | 12 09 "10.0.0.12" 00 | 01 03 = 16 bytes, +4 do roteador = 10 palavras
+  //01 02 | 12 09 "10.0.0.12" 00 | 01 03 = 16 bytes, +4 of the router = 10 words
+  AssertEquals('10 palavras', 10, fo[6+39]);
+  AssertBytesEqual('a rota', BytesOf('01 02 12 09 31 30 2E 30 2E 30 2E 31 32 00 01 03 20 02 24 01'),
+                   Copy(fo, 6+40, 20));
+end;
+
+procedure TTestLGXOverAPort.ChangingTheRouteOpensANewConnection;
+var
+  v:TArrayOfDouble;
+  fo:BYTES;
+begin
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [1,0,0,0]);
+  FDrv.ReadNow('MyTag', 4, v);
+
+  //a sessao fica; so' a conexao e' aberta de novo, pela rota nova
+  //the session stays; only the connection is opened again, through the new route
+  FDrv.RoutePath:='1,4';
+  QueueForwardOpen($11223355);
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [2,0,0,0]);
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('MyTag', 4, v)));
+
+  AssertEquals('3 + fo, leitura', 5, FPort.WriteCount);
+  fo:=ForwardOpenSent(3);
+  AssertEquals('um forward open', $5B, fo[0]);
+  AssertBytesEqual('a rota nova', BytesOf('01 04'), Copy(fo, 6+40, 2));
+  AssertEquals('o valor novo', 2, v[0], 0);
+end;
+
+procedure TTestLGXOverAPort.AnEmptyRouteGoesStraightToTheMessageRouter;
+var
+  v:TArrayOfDouble;
+  fo:BYTES;
+begin
+  FDrv.RoutePath:='';
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [42,0,0,0]);
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('MyTag', 4, v)));
+
+  fo:=ForwardOpenSent(1);
+  AssertEquals('2 palavras', 2, fo[6+39]);
+  AssertBytesEqual('so o roteador', BytesOf('20 02 24 01'), Copy(fo, 6+40, 4));
+  AssertEquals('nada depois', 6+44, Length(fo));
+end;
+
+procedure TTestLGXOverAPort.AReplyOfTheOtherServiceIsNotAConnection;
+var
+  v:TArrayOfDouble;
+begin
+  //pediu $5B, veio a resposta de $54: nao e' a resposta deste pedido
+  //asked $5B, got the reply of $54: it is not the reply to this request
+  QueueRegSession($01020304);
+  QueueForwardOpen($11223344, $d4);
+
+  AssertTrue('nao leu', FDrv.ReadNow('MyTag', 4, v)<>ioOk);
+  AssertEquals('sem conexao', 0, FDrv.ConnectionSize);
+end;
+
+{ TTestLGXRoute }
+
+function TTestLGXRoute.Route(const aRoute:String):BYTES;
+begin
+  AssertTrue('a rota "'+aRoute+'" e valida', LGXEncodeRoutePath(aRoute, Result));
+end;
+
+procedure TTestLGXRoute.AnEmptyRouteIsAnEmptyPath;
+begin
+  AssertEquals(0, Length(Route('')));
+  AssertEquals(0, Length(Route('  ')));
+end;
+
+procedure TTestLGXRoute.BackplaneSlotZero;
+begin
+  AssertBytesEqual('1,0', BytesOf('01 00'), Route('1,0'));
+  AssertBytesEqual('1,3', BytesOf('01 03'), Route('1,3'));
+end;
+
+procedure TTestLGXRoute.SpacesAreIgnored;
+begin
+  AssertBytesEqual('1, 3', BytesOf('01 03'), Route(' 1 , 3 '));
+end;
+
+procedure TTestLGXRoute.AnIPAddressIsAnExtendedLink;
+begin
+  // $12: porta 2 com o bit de link estendido; 12 caracteres, ja par
+  // $12: port 2 with the extended link bit; 12 characters, already even
+  AssertBytesEqual('2,192.168.1.10',
+    BytesOf('12 0C 31 39 32 2E 31 36 38 2E 31 2E 31 30'), Route('2,192.168.1.10'));
+end;
+
+procedure TTestLGXRoute.AnOddExtendedLinkIsPadded;
+begin
+  //"10.0.0.1" tem 8 caracteres: 2+8 = 10, par; "10.0.0.12" tem 9: 2+9 = 11, enche
+  //"10.0.0.1" has 8 characters: 2+8 = 10, even; "10.0.0.12" has 9: 2+9 = 11, padded
+  AssertBytesEqual('par',   BytesOf('12 08 31 30 2E 30 2E 30 2E 31'), Route('2,10.0.0.1'));
+  AssertBytesEqual('impar', BytesOf('12 09 31 30 2E 30 2E 30 2E 31 32 00'), Route('2,10.0.0.12'));
+end;
+
+procedure TTestLGXRoute.AMultiHopRouteIsConcatenated;
+begin
+  AssertBytesEqual('1,2,2,10.0.0.1,1,0',
+    BytesOf('01 02 12 08 31 30 2E 30 2E 30 2E 31 01 00'), Route('1,2,2,10.0.0.1,1,0'));
+end;
+
+procedure TTestLGXRoute.APortFromFifteenOnIsExtended;
+begin
+  // $0F e a porta em WORD; 4 bytes, par / $0F and the port as WORD; 4 bytes, even
+  AssertBytesEqual('18,1', BytesOf('0F 12 00 01'), Route('18,1'));
+  //link estendido numa porta estendida: $1F, tamanho, porta, ASCII
+  //extended link on an extended port: $1F, size, port, ASCII
+  AssertBytesEqual('18,1.2.3.4', BytesOf('1F 07 12 00 31 2E 32 2E 33 2E 34 00'), Route('18,1.2.3.4'));
+end;
+
+procedure TTestLGXRoute.ALinkAbove255IsExtended;
+begin
+  AssertBytesEqual('1,300', BytesOf('11 03 33 30 30 00'), Route('1,300'));
+end;
+
+procedure TTestLGXRoute.InvalidRoutesAreRefused;
+var
+  b:BYTES;
+begin
+  AssertFalse('so a porta',       LGXEncodeRoutePath('1', b));
+  AssertFalse('endereco vazio',   LGXEncodeRoutePath('1,', b));
+  AssertFalse('porta nao numero', LGXEncodeRoutePath('x,0', b));
+  AssertFalse('porta zero',       LGXEncodeRoutePath('0,1', b));
+  AssertFalse('porta grande',     LGXEncodeRoutePath('70000,1', b));
+  AssertFalse('itens impares',    LGXEncodeRoutePath('1,0,2', b));
+  AssertFalse('endereco longo',   LGXEncodeRoutePath('2,'+StringOfChar('a',256), b));
+end;
+
+procedure TTestLGXRoute.TheDriverStartsOnSlotZeroWithLarge;
+var
+  d:TLGXDriver;
+begin
+  d:=TLGXDriver.Create(nil);
+  try
+    AssertEquals('rota', '1,0', d.RoutePath);
+    AssertTrue('large', d.LargeForwardOpen);
+    AssertEquals('sem conexao', 0, d.ConnectionSize);
+  finally
+    d.Free;
+  end;
+end;
+
+procedure TTestLGXRoute.AnInvalidRoutePropertyRaisesAndKeepsTheOldOne;
+var
+  d:TLGXDriver;
+  raised:Boolean;
+begin
+  d:=TLGXDriver.Create(nil);
+  try
+    d.RoutePath:='1, 2';
+    AssertEquals('normalizada', '1,2', d.RoutePath);
+    raised:=false;
+    try
+      d.RoutePath:='1,2,3';
+    except
+      raised:=true;
+    end;
+    AssertTrue('levantou', raised);
+    AssertEquals('ficou a anterior', '1,2', d.RoutePath);
+  finally
+    d.Free;
+  end;
+end;
+
 //---- ListTags ----------------------------------------------------------------
 
 function LGXEntry(const aName:String; aType:Word; aElemSize:Integer = 4; aElemCount:Word = 1;
@@ -837,5 +1216,6 @@ end;
 initialization
   RegisterTest(TTestLGXDriver);
   RegisterTest(TTestLGXOverAPort);
+  RegisterTest(TTestLGXRoute);
 
 end.

@@ -393,16 +393,17 @@ type
     FOriginatorSerialNumber: LONGWORD;
     FOriginatorVendorID: WORD;
     FOT_ConnID: LONGWORD;
-    FOT_Parameters: WORD;
+    FOT_Parameters: LONGWORD;
     FOT_RPI: LONGWORD;
     FPath: BYTES;
     FPriority: BYTE;
     FTimeOutMultiplier: BYTE;
     FTimeOut_Ticks: BYTE;
     FTO_ConnID: LONGWORD;
-    FTO_Parameters: WORD;
+    FTO_Parameters: LONGWORD;
     FTO_RPI: LONGWORD;
     FTransport: BYTE;
+    FLarge: Boolean;
   public
     Property Priority:BYTE read FPriority Write FPriority;//used to calculate request timeout information
     Property TimeOut_Ticks:BYTE read FTimeOut_Ticks Write FTimeOut_Ticks;//used to calculate request timeout information
@@ -416,13 +417,18 @@ type
     //Property ReservedB2:BYTE read FReservedB2 Write FReservedB2;
     //Property ReservedB3:BYTE read FReservedB3 Write FReservedB3;
     Property OT_RPI:LONGWORD read FOT_RPI Write FOT_RPI;// originator to target packet rate in msec
-    Property OT_Parameters:WORD read FOT_Parameters Write FOT_Parameters ;
+    //: parametros da conexao: WORD no Forward Open, DWORD no Large Forward Open
+    //: connection parameters: a WORD in Forward Open, a DWORD in Large Forward Open
+    Property OT_Parameters:LONGWORD read FOT_Parameters Write FOT_Parameters ;
     Property TO_RPI:LONGWORD read FTO_RPI Write FTO_RPI;// target to originator packet rate in msec
-    Property TO_Parameters:WORD read FTO_Parameters Write FTO_Parameters ;
+    Property TO_Parameters:LONGWORD read FTO_Parameters Write FTO_Parameters ;
     Property Transport:BYTE read FTransport Write FTransport ;
     //Property PathSize:BYTE read FPathSize Write FPathSize;// size of session path in 16 bits words
     //EPath Path;// padded EPath
     property Path:BYTES read FPath write FPath;
+    //: @true: Large Forward Open ($5B), com os parametros da conexao em DWORD.
+    //: @true: Large Forward Open ($5B), with the connection parameters as DWORDs.
+    property Large:Boolean read FLarge write FLarge;
   public
     constructor Create; override;
     function getPacket: BYTES; override;
@@ -509,12 +515,16 @@ type
   TCIP_ForwardOpen_Req = class(TEncodeOnlyCIPPDU)
   private
     FFOTarget: TForwardOpenTarget;
+    FLarge: Boolean;
     function GetFOPDU: TForwardOpenReqPDU;
     procedure SetFOTarget(AValue: TForwardOpenTarget);
+    procedure SetLarge(AValue: Boolean);
   public
     constructor Create; override;
     function getPacket: BYTES; override;
     property ForwardOpenTarget:TForwardOpenTarget read FFOTarget write SetFOTarget;
+    //: @true: servico Large Forward Open ($5B) / @true: Large Forward Open service ($5B)
+    property Large:Boolean read FLarge write SetLarge;
     property ForwardOpenPDU:TForwardOpenReqPDU read GetFOPDU;
   end;
 
@@ -523,13 +533,18 @@ type
   TCIP_ForwardOpen_Reply = class(TDecodeOnlyCIPPDU)
   private
     FAditionalStatus: BYTES;
+    FService: Byte;
     FStatus: Byte;
     function GetFORplyPDU: TForwardOpenReplyPDU;
   public
     constructor CreateFromBytes(aBytes: BYTES; var newOffset: Integer;
                                 offset: Integer; OptData:Integer = 0;
                                 CreateChildrenPDUs:Boolean = true); override;
+    //: $d4 (Forward Open) ou $db (Large Forward Open)
+    //: $d4 (Forward Open) or $db (Large Forward Open)
+    property Service:Byte read FService;
     property Status:Byte read FStatus;
+    //: status estendido, em bytes (2 por WORD) / extended status, in bytes (2 per WORD)
     property AditionalStatus:BYTES read FAditionalStatus;
     property ForwardOpenReplyPDU:TForwardOpenReplyPDU read GetFORplyPDU;
   end;
@@ -943,10 +958,25 @@ type
 
   { TLGXDriver }
 
+  //: resultado de uma tentativa de Forward Open / outcome of a Forward Open attempt
+  TLGXForwardOpenResult = (lfoOk, lfoRefused, lfoFailed);
+
   TLGXDriver = class(TProtocolDriver)
   private
     FCIPSession:LongWord;
     FConnectionID:LongWord;
+    FRoutePath:String;
+    FRouteBytes:BYTES;
+    FLargeForwardOpen:Boolean;
+    FLargeRejected:Boolean;
+    FLargeFailures:Integer;
+    FConnectionSize:Integer;
+    FMaxPDUSize:Integer;
+    procedure SetRoutePath(const AValue:String);
+    procedure SetLargeForwardOpen(AValue:Boolean);
+    function  IsRoutePathStored:Boolean;
+    function  PLCDataKey:String;
+    procedure DropConnection;
   protected
     function  NotifyThisEvents: TNotifyThisEvents; override;
     procedure PortClosed(Sender: TObject); override;
@@ -960,6 +990,7 @@ type
     function  GetOriginatorSerialNumber:LongWord;
 
     function  OpenSession:LongWord;
+    function  ForwardOpen(aSession:LongWord; aLarge:Boolean; out aConnID:LongWord):TLGXForwardOpenResult;
     function  GetConnectionID:LongWord;
     procedure LoadLGXTagList;
     function  SendConnectedDataItem(var aCIPPDU:TCIPPDU):TPDU;
@@ -1041,9 +1072,43 @@ type
     ioPartialOk: a navegação foi interrompida no meio.
     }
     function  ListTags(out Tags:TPLCTagInfoArray; ForceReload:Boolean = false):TProtocolIOResult; override;
+    {:
+    Tamanho, em bytes, da conexao CIP aberta com o CLP: 4002 quando o Large
+    Forward Open foi aceito, 504 com o Forward Open normal, 0 sem conexao.
+    @seealso(LargeForwardOpen)
+    }
+    property ConnectionSize:Integer read FConnectionSize;
   published
     property ReadSomethingAlways;
     property ReadOnly;
+    {:
+    Rota CIP do modulo Ethernet ate a CPU, em pares "porta,endereco" separados
+    por virgula. O padrao, '1,0', e' o backplane (porta 1), slot 0.
+
+    Exemplos:
+    @unorderedList(
+      @item('1,0' - CPU no slot 0 do mesmo chassi (ControlLogix, CompactLogix))
+      @item('1,3' - CPU no slot 3 do mesmo chassi)
+      @item('1,2,2,192.168.10.5,1,0' - backplane ate o modulo Ethernet do slot
+            2, pela porta Ethernet dele (porta 2) ate o IP 192.168.10.5, e
+            pelo backplane daquele chassi ate a CPU do slot 0)
+      @item('' (vazio) - a CPU e' o proprio equipamento do IP (Micro800, ou
+            CLPs que nao aceitam rota))
+    )
+    Um endereco que nao e' um numero de 0 a 255 (um IP, por exemplo) vira um
+    segmento de link estendido. Uma rota invalida levanta uma excecao.
+    Trocar a rota fecha a conexao CIP: a proxima leitura abre outra.
+    }
+    property RoutePath:String read FRoutePath write SetRoutePath stored IsRoutePathStored;
+    {:
+    @true (padrao): tenta o Large Forward Open ($5B), com conexao de 4002
+    bytes, que coloca varias vezes mais tags em cada pedido. Se o CLP recusar
+    (firmware antigo, CompactLogix L3x antes da v20, Micro800), o driver volta
+    sozinho para o Forward Open normal, de 504 bytes, e nao tenta de novo ate
+    a rota ou esta propriedade mudarem.
+    @seealso(ConnectionSize)
+    }
+    property LargeForwardOpen:Boolean read FLargeForwardOpen write SetLargeForwardOpen default true;
   end;
 
 
@@ -1051,7 +1116,14 @@ type
 const
   TAG_STRING_SIZE = 200;
 
-  maxPDUSize = 490;
+  //tamanhos da conexao CIP (Forward Open e Large Forward Open) e quanto dela
+  //sobra para o pedido/resposta CIP
+  //CIP connection sizes (Forward Open and Large Forward Open) and how much of
+  //it is left for the CIP request/reply
+  LGX_CONN_SIZE_NORMAL = 504;
+  LGX_CONN_SIZE_LARGE  = 4002;
+  LGX_CONN_OVERHEAD    = 14;
+  LGX_DEFAULT_ROUTE    = '1,0';
 
   TYPE_IS_SYSTEM:Word = $1000;
   TYPE_IS_STRUCT:word = $8000;
@@ -1097,6 +1169,17 @@ Converte a lista de tags de BrowseTagList no formato comum de TProtocolDriver.Li
 (ver TLGXDriver.ListTags para as regras).
 }
 function LGXTagListToTagInfos(const aTagList:TLGXTagInfoArray):TPLCTagInfoArray;
+
+{:
+Codifica uma rota CIP ("porta,endereco[,porta,endereco...]") nos segmentos de
+porta do caminho de conexao (ver TLGXDriver.RoutePath). Um endereco de 0 a 255
+e' um segmento simples; qualquer outro (um IP, por exemplo) vira um link
+estendido em ASCII, com enchimento ate tamanho par. Portas de 15 em diante usam
+o identificador estendido de porta (WORD). Uma rota vazia da' um caminho vazio.
+@returns(@false se a rota e' invalida: numero impar de itens, item vazio, porta
+         que nao e' numero de 1 a 65535, endereco com mais de 255 caracteres.)
+}
+function LGXEncodeRoutePath(const aRoute:String; out aPath:BYTES):Boolean;
 
 {:
 Registra a ferramenta Tag Builder dos CLPs Rockwell Compact/ControlLogix.
@@ -2363,7 +2446,8 @@ begin
   FConnSerialNumber       := PWORD(@aBytes[offset+0])^;
   FOriginatorVendorID     := PWORD(@aBytes[offset+2])^;
   FOriginatorSerialNumber := PLONGWORD(@aBytes[offset+4])^;
-  FRemainingPathSize      := aBytes[8];
+  FRemainingPathSize      := aBytes[offset+8];
+  inc(newOffset,10);
   //abytes[9] = reserved!
 end;
 
@@ -2404,9 +2488,15 @@ end;
 
 function TCMForwardOpenReqPDU.getPacket: BYTES;
 var
-  c: Integer;
+  c, p: Integer;
 begin
-  SetLength(Result,36+Length(FPath)+4);
+  //o Large Forward Open tem os dois parametros de conexao em DWORD: 4 bytes a mais
+  //Large Forward Open has both connection parameters as DWORDs: 4 more bytes
+  if FLarge then
+    p:=40
+  else
+    p:=36;
+  SetLength(Result,p+Length(FPath)+4);
   Result[0]               := FPriority;
   Result[1]               := FTimeOut_Ticks;
   PLONGWORD(@Result[2])^  := FOT_ConnID;
@@ -2419,20 +2509,28 @@ begin
   Result[20]              := 0;//FReservedB2;
   Result[21]              := 0;//FReservedB3;
   PLONGWORD(@Result[22])^ := FOT_RPI;
-  PWORD(@Result[26])^     := FOT_Parameters;
-  PLONGWORD(@Result[28])^ := FTO_RPI;
-  PWORD(@Result[32])^     := FTO_Parameters;
-  Result[34]              := FTransport;
-  Result[35]              := ((Length(FPath)+4) div 2)+((Length(FPath)+4) mod 2);
+  if FLarge then begin
+    PLONGWORD(@Result[26])^ := FOT_Parameters;
+    PLONGWORD(@Result[30])^ := FTO_RPI;
+    PLONGWORD(@Result[34])^ := FTO_Parameters;
+  end else begin
+    PWORD(@Result[26])^     := FOT_Parameters and $FFFF;
+    PLONGWORD(@Result[28])^ := FTO_RPI;
+    PWORD(@Result[32])^     := FTO_Parameters and $FFFF;
+  end;
+  Result[p-2]             := FTransport;
+  Result[p-1]             := ((Length(FPath)+4) div 2)+((Length(FPath)+4) mod 2);
 
+  //o caminho da conexao (a rota ate a CPU) ja vem com tamanho par
+  //the connection path (the route to the CPU) already has an even length
   for c:=0 to Length(FPath)-1 do
-    Result[36+c]:=FPath[c];
+    Result[p+c]:=FPath[c];
 
-  //ROUTER PATH...
-  Result[36+Length(FPath)+0]:=$20;
-  Result[36+Length(FPath)+1]:=$02;
-  Result[36+Length(FPath)+2]:=$24;
-  Result[36+Length(FPath)+3]:=$01;
+  //o roteador de mensagens da CPU / the CPU's message router
+  Result[p+Length(FPath)+0]:=$20;
+  Result[p+Length(FPath)+1]:=$02;
+  Result[p+Length(FPath)+2]:=$24;
+  Result[p+Length(FPath)+3]:=$01;
 end;
 
 { TForwardOpenReplyPDU }
@@ -2480,7 +2578,8 @@ begin
     $cd: Result:= TCIPWriteTagRply.CreateFromBytes      (abytes, newOffset, offset);
     $d2: Result:= TCIPReadTagFragRply.CreateFromBytes   (abytes, newOffset, offset);
     $d3: Result:= TCIPWriteTagFragRply.CreateFromBytes  (abytes, newOffset, offset);
-    $d4: Result:= TCIP_ForwardOpen_Reply.CreateFromBytes(abytes, newOffset, offset);
+    $d4,
+    $db: Result:= TCIP_ForwardOpen_Reply.CreateFromBytes(abytes, newOffset, offset);
     $d5: Result:= TCIPListTagsRply.CreateFromBytes      (abytes, newOffset, offset);
     else
       raise exception.Create('Package without decode!');
@@ -2509,12 +2608,16 @@ begin
   end;
 
   offsetDelta:=4;
-  if aBytes[offset+0]=$d4 then begin
+  // $d4: Forward Open, $db: Large Forward Open
+  if aBytes[offset+0] in [$d4, $db] then begin
+    FService:=aBytes[offset+0];
     FStatus:=aBytes[offset+2];
     if aBytes[offset+3]>0 then begin
+      if (Length(aBytes)-offset)<(4+2*aBytes[offset+3]) then
+        raise exception.Create('CIP CM ForwardOpen reply truncated in its additional status');
       SetLength(FAditionalStatus,2*aBytes[offset+3]);
       inc(offsetDelta,2*aBytes[offset+3]);
-      for c:=0 to aBytes[offset+3]-1 do begin
+      for c:=0 to 2*aBytes[offset+3]-1 do begin
         FAditionalStatus[c]:=aBytes[offset+4+c];
       end;
     end;
@@ -2522,7 +2625,11 @@ begin
 
     if Fstatus=0 then
       FEncapsuledPDUs.Add(TCMForwardOpenSuccessfulReplyPDU.CreateFromBytes(abytes,newOffset,offset+offsetDelta))
-    else
+    else if (Length(aBytes)-(offset+offsetDelta))>=10 then
+      //uma recusa do gerenciador de conexoes traz o corpo de falha; outras
+      //(servico nao suportado, por exemplo) vem so' com o status
+      //a refusal by the connection manager carries the failure body; others
+      //(service not supported, for instance) come with the status only
       FEncapsuledPDUs.Add(TCMForwardOpenFailureReplyPDU.CreateFromBytes(abytes,newOffset,offset+offsetDelta));
   end else
     raise exception.Create('CIP CM ForwardOpen invalid reply');
@@ -2544,7 +2651,10 @@ begin
   FFOTarget:=AValue;
   FEncapsuledPDUs.Clear;
   case FFOTarget of
-    CONNECTION_MANAGER: FEncapsuledPDUs.Add(TCMForwardOpenReqPDU.Create);
+    CONNECTION_MANAGER: begin
+      FEncapsuledPDUs.Add(TCMForwardOpenReqPDU.Create);
+      TCMForwardOpenReqPDU(FEncapsuledPDUs.Items[0]).Large:=FLarge;
+    end;
     //ROUTER,
     //BACKPLANE_DATA,
     //OBJECT_PCCC,
@@ -2558,7 +2668,15 @@ constructor TCIP_ForwardOpen_Req.Create;
 begin
   inherited Create;
   FFOTarget:=CONNECTION_MANAGER;
+  FLarge:=false;
   FEncapsuledPDUs.Add(TCMForwardOpenReqPDU.Create);
+end;
+
+procedure TCIP_ForwardOpen_Req.SetLarge(AValue: Boolean);
+begin
+  FLarge:=AValue;
+  if GetFOPDU is TCMForwardOpenReqPDU then
+    TCMForwardOpenReqPDU(GetFOPDU).Large:=AValue;
 end;
 
 function TCIP_ForwardOpen_Req.getPacket: BYTES;
@@ -2576,7 +2694,10 @@ begin
   //BYTE DHPB_PROXY_PATH[6]    ={0x20,OBJECT_DHP        ,0x24,0x02,0x2C,0x01};
   //TODO: Melhorar tudo isso
   SetLength(Result,6);
-  Result[0]:=$54;
+  if FLarge then
+    Result[0]:=$5B
+  else
+    Result[0]:=$54;
   Result[1]:=2; //2 words de tamanho, 4 bytes
   Result[2]:=$20;
   Result[3]:=path[FFOTarget];
@@ -3133,7 +3254,9 @@ type
   end;
   PLGXPLCResources = ^TLGXPLCResources;
 
-  TPLCDataMap = specialize TFPGMap<TPortUniqueID, PLGXPLCResources>;
+  //chave: porta + rota, ja que uma porta pode levar a varias CPUs
+  //key: port + route, as one port may lead to several CPUs
+  TPLCDataMap = specialize TFPGMap<String, PLGXPLCResources>;
 
 var
   FLGXGlobalMutex:TCriticalSection;
@@ -3179,7 +3302,13 @@ begin
   inherited Create(AOwner);
   FTerminating:=0;
   FConnectionID:=0;
-  FConnectionID:=0;
+  FRoutePath:=LGX_DEFAULT_ROUTE;
+  LGXEncodeRoutePath(FRoutePath, FRouteBytes);
+  FLargeForwardOpen:=true;
+  FLargeRejected:=false;
+  FLargeFailures:=0;
+  FConnectionSize:=0;
+  FMaxPDUSize:=LGX_CONN_SIZE_NORMAL-LGX_CONN_OVERHEAD;
   PReadSomethingAlways:=true;
   FTagList:=TLPTTagMap.Create;
   FTagList.Sorted:=true;
@@ -3195,6 +3324,72 @@ begin
   end;
   FTagList.Free;
   inherited Destroy;
+end;
+
+procedure TLGXDriver.SetRoutePath(const AValue: String);
+var
+  aPath:BYTES;
+  norm:String;
+begin
+  norm:=StringReplace(Trim(AValue),' ','',[rfReplaceAll]);
+  if norm=FRoutePath then exit;
+  if not LGXEncodeRoutePath(norm, aPath) then
+    raise Exception.CreateFmt('Invalid CIP route "%s": use port,address pairs, like 1,0 or 1,2,2,192.168.1.10,1,0', [AValue]);
+
+  while not FPause.ResetEvent do
+    CrossThreadSwitch;
+  FWriteCS.Enter;
+  FReadCS.Enter;
+  try
+    FRoutePath:=norm;
+    FRouteBytes:=aPath;
+    FLargeRejected:=false;
+    FLargeFailures:=0;
+    DropConnection;
+  finally
+    FReadCS.Leave;
+    FWriteCS.Leave;
+    FPause.SetEvent;
+  end;
+end;
+
+procedure TLGXDriver.SetLargeForwardOpen(AValue: Boolean);
+begin
+  if FLargeForwardOpen=AValue then exit;
+  while not FPause.ResetEvent do
+    CrossThreadSwitch;
+  FWriteCS.Enter;
+  FReadCS.Enter;
+  try
+    FLargeForwardOpen:=AValue;
+    FLargeRejected:=false;
+    FLargeFailures:=0;
+    DropConnection;
+  finally
+    FReadCS.Leave;
+    FWriteCS.Leave;
+    FPause.SetEvent;
+  end;
+end;
+
+function TLGXDriver.IsRoutePathStored: Boolean;
+begin
+  Result:=FRoutePath<>LGX_DEFAULT_ROUTE;
+end;
+
+function TLGXDriver.PLCDataKey: String;
+begin
+  Result:=IntToHex(PCommPort.getPortId,16)+'|'+FRoutePath;
+end;
+
+//esquece a conexao CIP (a sessao continua): a proxima operacao abre outra,
+//pela rota e com o tamanho atuais
+//forgets the CIP connection (the session stays): the next operation opens
+//another one, through the current route and with the current size
+procedure TLGXDriver.DropConnection;
+begin
+  InterlockedExchange(FConnectionID, 0);
+  FConnectionSize:=0;
 end;
 
 function TLGXDriver.SizeOfTag(aTag: TTag; isWrite: Boolean;
@@ -3217,7 +3412,7 @@ begin
   if Assigned(PCommPort) then begin
     FLGXGlobalMutex.Enter;
     try
-      if FPLCData.Find(PCommPort.getPortId,idx) then begin
+      if FPLCData.Find(PLCDataKey,idx) then begin
         Result:=FPLCData.Data[idx]^.FullyLoaded;
       end;
     finally
@@ -3238,7 +3433,7 @@ begin
   if Assigned(PCommPort) then begin
     try
       FLGXGlobalMutex.Enter;
-      if FPLCData.Find(PCommPort.getPortId,idx) then begin
+      if FPLCData.Find(PLCDataKey,idx) then begin
         plcData:=FPLCData.data[idx];
         Result:=plcData^.LastTagAdded;
       end;
@@ -3282,7 +3477,7 @@ begin
 
       FLGXGlobalMutex.Enter;
       try
-        if FPLCData.Find(PCommPort.getPortId,idx) then
+        if FPLCData.Find(PLCDataKey,idx) then
           plcData:=FPLCData.Data[idx];
       finally
         FLGXGlobalMutex.Leave;
@@ -3317,7 +3512,7 @@ begin
 
   FLGXGlobalMutex.Enter;
   try
-    if FPLCData.Find(PCommPort.getPortId,idx) then
+    if FPLCData.Find(PLCDataKey,idx) then
       plcData:=FPLCData.Data[idx];
   finally
     FLGXGlobalMutex.Leave;
@@ -3395,7 +3590,7 @@ procedure TLGXDriver.PortDisconnected(Sender: TObject);
 begin
   writeln('WARNING: Connection lost. Reseting all connection IDs ',{$i %FILE%},':',{$i %LINE%});
   InterlockedExchange(FCIPSession, 0);
-  InterlockedExchange(FConnectionID, 0);
+  DropConnection;
 end;
 
 var
@@ -3454,95 +3649,173 @@ begin
     Result:=aux;
 end;
 
-function TLGXDriver.GetConnectionID: LongWord;
+function TLGXDriver.ForwardOpen(aSession: LongWord; aLarge: Boolean; out
+  aConnID: LongWord): TLGXForwardOpenResult;
 var
-  aux: Cardinal;
   EIPHeaderRRCmd: TEIPSendRRDataPDU;
   cfpunconnected: TCPFUnconnectedDataItem;
   foreq: TCIP_ForwardOpen_Req;
-  Session, aConnID: LongWord;
+  fopdu: TCMForwardOpenReqPDU;
   aux2: BYTES;
-  iopkg: TIOPacket;
+  iopkg, iopkg2: TIOPacket;
   aux3: Integer = 0;
   aux4:TPDU;
   rplypkg: TEIPSendRRDataPDU absolute aux4;
-  a1, a2, a3, a4, a5, a6, a7, a8, a9: Boolean;
+  helperpkg: TEIPEncapsulationHeader;
+  pkgLen: Integer;
+  foRply: TCIP_ForwardOpen_Reply;
+  connParams: LongWord;
+begin
+  Result:=lfoFailed;
+  aConnID:=0;
+  if not (Assigned(PCommPort) and PCommPort.ReallyActive) then exit;
+
+  EIPHeaderRRCmd:=TEIPSendRRDataPDU.Create;
+  try
+    //build the packet.
+    EIPHeaderRRCmd.SessionHandler:=aSession;
+    EIPHeaderRRCmd.SendRRDataCmdData.InterfaceHandle:=0;
+    EIPHeaderRRCmd.SendRRDataCmdData.Timeout:=1;
+    EIPHeaderRRCmd.SendRRDataCmdData.EncapsuledCPF.Add(TCPFNullAddressItem.Create);
+    cfpunconnected:=TCPFUnconnectedDataItem.Create;
+    foreq:=TCIP_ForwardOpen_Req.Create;
+    foreq.ForwardOpenTarget:=CONNECTION_MANAGER;
+    foreq.Large:=aLarge;
+    if foreq.ForwardOpenPDU is TCMForwardOpenReqPDU then begin
+      fopdu:=TCMForwardOpenReqPDU(foreq.ForwardOpenPDU);
+      //ponto a ponto, prioridade baixa, tamanho variavel: $4200 no Forward
+      //Open (tamanho em 9 bits), $42000000 no Large (tamanho em 16 bits)
+      //point to point, low priority, variable size: $4200 in Forward Open
+      //(size in 9 bits), $42000000 in Large (size in 16 bits)
+      if aLarge then
+        connParams:=$42000000 or LGX_CONN_SIZE_LARGE
+      else
+        connParams:=$4200 or LGX_CONN_SIZE_NORMAL;
+      fopdu.Priority:=$0a; //timebase 1024ms
+      fopdu.TimeOut_Ticks:=30; //5x1024ms= ?
+      fopdu.OT_ConnID:=0;
+      fopdu.TO_ConnID:=GetConnID;
+      fopdu.ConnSerialNumber:=GetConnSerialNumber;
+      fopdu.OriginatorVendorID:=$0406;
+      fopdu.OriginatorSerialNumber:=GetOriginatorSerialNumber;
+      fopdu.TimeOutMultiplier := 1;
+      fopdu.TO_Parameters:=connParams;
+      fopdu.TO_RPI:=30000*1000; //uS
+      fopdu.OT_Parameters:=connParams;
+      fopdu.OT_RPI:=30000*1000; //uS
+      fopdu.Transport:=$A3;
+      fopdu.Path:=Copy(FRouteBytes, 0, Length(FRouteBytes));
+    end;
+    cfpunconnected.Add(foreq);
+    EIPHeaderRRCmd.SendRRDataCmdData.EncapsuledCPF.Add(cfpunconnected);
+
+    //le o cabecalho e depois o resto pelo tamanho que ele diz: uma recusa e'
+    //mais curta que a resposta de sucesso
+    //reads the header, then the rest by the length it gives: a refusal is
+    //shorter than the success reply
+    aux2:=EIPHeaderRRCmd.getPacket;
+    PCommPort.IOCommandSync(iocWriteRead,Length(aux2),aux2,24,PDriverID,0,@iopkg,nil,nil);
+    if (iopkg.ReadIOResult<>iorOK) or (iopkg.Received<>24) then exit;
+
+    helperpkg:=TEIPEncapsulationHeader.CreateFromBytes(iopkg.BufferToRead,aux3,0,0,false);
+    try
+      pkgLen:=helperpkg.PkgLength;
+      if helperpkg.Status<>0 then exit;
+    finally
+      helperpkg.Free;
+    end;
+    if (pkgLen<=0) or (pkgLen>LGX_CONN_SIZE_LARGE+512) then exit;
+
+    PCommPort.IOCommandSync(iocRead,0,nil,pkgLen,PDriverID,0,@iopkg2,nil,nil);
+    if (iopkg2.ReadIOResult<>iorOK) or (iopkg2.Received<>pkgLen) then exit;
+    SetLength(aux2,24+pkgLen);
+    Move(iopkg.BufferToRead[0],aux2[0],24);
+    Move(iopkg2.BufferToRead[0],aux2[24],pkgLen);
+
+    aux3:=0;
+    try
+      aux4:=TEIPEncapsulationHeader.CreatePDUClassFromBytes(aux2,aux3,0);
+    except
+      aux4:=nil;
+      exit;
+    end;
+
+    try
+      if Assigned(rplypkg) and
+         (rplypkg is TEIPSendRRDataPDU) and
+         (rplypkg.Command=EIPHeaderRRCmd.Command) and
+         (rplypkg.SessionHandler=aSession) and
+         (rplypkg.SendRRDataCmdData.EncapsuledCPF.ItemCount=2) and
+         (rplypkg.SendRRDataCmdData.EncapsuledCPF.CPFItem[1] is TCPFUnconnectedDataItem) and
+         (TCPFUnconnectedDataItem(rplypkg.SendRRDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket is TCIP_ForwardOpen_Reply)
+      then begin
+        foRply:=TCIP_ForwardOpen_Reply(TCPFUnconnectedDataItem(rplypkg.SendRRDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket);
+        if (foRply.Status=0) and
+           (foRply.Service=ifthen(aLarge, $DB, $D4)) and
+           (foRply.ForwardOpenReplyPDU is TCMForwardOpenSuccessfulReplyPDU)
+        then begin
+          aConnID:=TCMForwardOpenSuccessfulReplyPDU(foRply.ForwardOpenReplyPDU).OT_ConnID;
+          if aConnID<>0 then
+            Result:=lfoOk;
+        end else if foRply.Status<>0 then
+          Result:=lfoRefused;
+      end;
+    finally
+      if Assigned(aux4) then
+        aux4.Free;
+    end;
+  finally
+    EIPHeaderRRCmd.Free; //free all objects used to built the packet
+  end;
+end;
+
+function TLGXDriver.GetConnectionID: LongWord;
+var
+  aux, Session, aConnID: LongWord;
+  res: TLGXForwardOpenResult;
 begin
   Result:=0;
   Session:=OpenSession;
   if Session=0 then begin
-    InterlockedExchange(FConnectionID, 0);
+    DropConnection;
   end else begin
     aux:=InterlockedExchange(FConnectionID,FConnectionID);
     if aux=0 then begin
       if Assigned(PCommPort) and PCommPort.ReallyActive then begin
-        EIPHeaderRRCmd:=TEIPSendRRDataPDU.Create;
-        try
-          //build the packet.
-          EIPHeaderRRCmd.SessionHandler:=Session;
-          EIPHeaderRRCmd.SendRRDataCmdData.InterfaceHandle:=0;
-          EIPHeaderRRCmd.SendRRDataCmdData.Timeout:=1;
-          EIPHeaderRRCmd.SendRRDataCmdData.EncapsuledCPF.Add(TCPFNullAddressItem.Create);
-          cfpunconnected:=TCPFUnconnectedDataItem.Create;
-          foreq:=TCIP_ForwardOpen_Req.Create;
-          foreq.ForwardOpenTarget:=CONNECTION_MANAGER;
-          if foreq.ForwardOpenPDU is TCMForwardOpenReqPDU then begin
-            SetLength(TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).FPath,2);
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).Priority:=$0a; //timebase 1024ms
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).TimeOut_Ticks:=30; //5x1024ms= ?
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).OT_ConnID:=0;
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).TO_ConnID:=GetConnID;//$12345678;
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).ConnSerialNumber:=GetConnSerialNumber;//$6789;
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).OriginatorVendorID:=$0406;
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).OriginatorSerialNumber:=GetOriginatorSerialNumber;//$98765432;
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).TimeOutMultiplier := 1;
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).TO_Parameters:=$43f8;
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).TO_RPI:=30000*1000; //uS
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).OT_Parameters:=$43f8;
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).OT_RPI:=30000*1000; //uS
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).Transport:=$A3;
-
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).FPath[0]:=1;
-            TCMForwardOpenReqPDU(foreq.ForwardOpenPDU).FPath[1]:=0;
-
+        //o Large Forward Open primeiro; se o CLP recusa, o normal, e o Large
+        //nao e' tentado de novo ate a rota ou LargeForwardOpen mudarem
+        //Large Forward Open first; if the PLC refuses it, the normal one, and
+        //Large is not tried again until the route or LargeForwardOpen change
+        res:=lfoFailed;
+        if FLargeForwardOpen and (not FLargeRejected) then begin
+          res:=ForwardOpen(Session, true, aConnID);
+          if res=lfoOk then begin
+            FLargeFailures:=0;
+            FConnectionSize:=LGX_CONN_SIZE_LARGE;
+            FMaxPDUSize:=LGX_CONN_SIZE_LARGE-LGX_CONN_OVERHEAD;
+          end else if res=lfoRefused then
+            FLargeRejected:=true
+          else begin
+            //sem resposta: um equipamento antigo pode simplesmente ignorar o
+            // $5B; depois de duas vezes seguidas, desiste do Large
+            //no reply: an old device may simply ignore $5B; after two times
+            //in a row, gives up on Large
+            inc(FLargeFailures);
+            if FLargeFailures>=2 then
+              FLargeRejected:=true;
+            exit;
           end;
-          cfpunconnected.Add(foreq);
-          EIPHeaderRRCmd.SendRRDataCmdData.EncapsuledCPF.Add(cfpunconnected);
-
-          aux2:=EIPHeaderRRCmd.getPacket;
-          PCommPort.IOCommandSync(iocWriteRead,Length(aux2),aux2,70,PDriverID,0,@iopkg,nil,nil);
-          if (iopkg.ReadIOResult=iorOK) and (iopkg.Received=70) then begin
-            try
-              aux4:=TEIPEncapsulationHeader.CreatePDUClassFromBytes(iopkg.BufferToRead,aux3,0);
-            except
-              aux4:=nil;
-              exit;
-            end;
-
-            try
-              if Assigned(rplypkg) and
-                 (rplypkg is TEIPSendRRDataPDU) and
-                 (rplypkg.Command=EIPHeaderRRCmd.Command) and
-                 (rplypkg.SessionHandler=Session) and
-                 (rplypkg.SendRRDataCmdData.EncapsuledCPF.ItemCount=2) and
-                 (rplypkg.SendRRDataCmdData.EncapsuledCPF.CPFItem[1] is TCPFUnconnectedDataItem) and
-                 (TCPFUnconnectedDataItem(rplypkg.SendRRDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket is TCIP_ForwardOpen_Reply) and
-                 (TCIP_ForwardOpen_Reply(TCPFUnconnectedDataItem(rplypkg.SendRRDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket).Status=0)and
-                 (TCIP_ForwardOpen_Reply(TCPFUnconnectedDataItem(rplypkg.SendRRDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket).ForwardOpenReplyPDU is TCMForwardOpenSuccessfulReplyPDU)
-              then begin
-
-                aConnID := TCMForwardOpenSuccessfulReplyPDU(TCIP_ForwardOpen_Reply(TCPFUnconnectedDataItem(rplypkg.SendRRDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket).ForwardOpenReplyPDU).OT_ConnID;
-                InterlockedExchange(FConnectionID, aConnID);
-                InterlockedExchange(Result, aConnID);
-              end;
-            finally
-              if Assigned(aux4) then
-                aux4.Free;
-            end;
-          end;
-        finally
-          EIPHeaderRRCmd.Free; //free all objects used to built the packet
         end;
+
+        if res<>lfoOk then begin
+          res:=ForwardOpen(Session, false, aConnID);
+          if res<>lfoOk then exit;
+          FConnectionSize:=LGX_CONN_SIZE_NORMAL;
+          FMaxPDUSize:=LGX_CONN_SIZE_NORMAL-LGX_CONN_OVERHEAD;
+        end;
+
+        InterlockedExchange(FConnectionID, aConnID);
+        InterlockedExchange(Result, aConnID);
       end;
     end else
       Result:=aux;
@@ -3553,7 +3826,7 @@ end;
 
 procedure TLGXDriver.LoadLGXTagList;
 var
-  aConnID:TPortUniqueID;
+  aConnID:String;
   plcData:PLGXPLCResources;
 
   function LoadUDTAndAddChildItemsToTagList(aUDT:TUDTID; const StructTagPath:String):Boolean;
@@ -3918,7 +4191,7 @@ var
   i, idx: Integer;
 begin
   if Assigned(PCommPort) and DeviceAccessAllowed and PCommPort.LocalReallyActive and (GetConnectionID<>0) then begin
-    aConnID := PCommPort.getPortId;
+    aConnID := PLCDataKey;
     try
       FLGXGlobalMutex.Enter;
       if FPLCData.Find(aConnID,idx) then begin
@@ -4069,7 +4342,7 @@ begin
   if Assigned(PCommPort) then begin
     FLGXGlobalMutex.Enter;
     try
-      if FPLCData.Find(PCommPort.getPortId, idx) then begin
+      if FPLCData.Find(PLCDataKey, idx) then begin
         FPLCData.Data[idx]^.Mutex.Enter;
         plcData:=FPLCData.Data[idx];
       end else
@@ -4450,7 +4723,7 @@ var
 
     try
       FLGXGlobalMutex.Enter;
-      if FPLCData.Find(PCommPort.getPortId,idx) then
+      if FPLCData.Find(PLCDataKey,idx) then
         plcData:=FPLCData.data[idx];
     finally
       FLGXGlobalMutex.Leave;
@@ -4471,7 +4744,7 @@ var
     SendNow:=false;
     ItemReq:=-1;
     try
-      while (multi.GetPacketSize<maxPDUSize) and (incomingCIPSize<maxPDUSize) and (r<EntireTagList.Count) do begin
+      while (multi.GetPacketSize<FMaxPDUSize) and (incomingCIPSize<FMaxPDUSize) and (r<EntireTagList.Count) do begin
         if Assigned(plcData) then begin
           plcData^.Mutex.Enter;
           try
@@ -4481,7 +4754,7 @@ var
               tn:=EntireTagList.Items[r].Tag.ToLower;
               ReqCount:=(EntireTagList.Items[r].Size div plcData^.TagList.Data[idx].elem_size)+ifthen((EntireTagList.Items[r].Size mod plcData^.TagList.Data[idx].elem_size)<>0,1);
               delta:=2+6+ReqCount*plcData^.TagList.Data[idx].elem_size;
-              if ((incomingCIPSize+delta)<maxPDUSize) then begin
+              if ((incomingCIPSize+delta)<FMaxPDUSize) then begin
                 //toDO check if it supports req by ID
                 if false and (plcData^.TagList.Data[idx].instance_id>0) then begin
                   PWord(@reqByID[4])^:=plcData^.TagList.Data[idx].instance_id;
@@ -4493,7 +4766,7 @@ var
                 end;
 
                 aux3:=multi.GetPacketSize;
-                if aux3<maxPDUSize then
+                if aux3<FMaxPDUSize then
                   inc(incomingCIPSize,delta)
                 else begin
                   multi.Delete(addIdx);
@@ -4749,7 +5022,7 @@ begin
 
   try
     FLGXGlobalMutex.Enter;
-    if FPLCData.Find(PCommPort.getPortId,idx) then
+    if FPLCData.Find(PLCDataKey,idx) then
       plcData:=FPLCData.data[idx];
   finally
     FLGXGlobalMutex.Leave;
@@ -4894,7 +5167,7 @@ begin
 
   try
     FLGXGlobalMutex.Enter;
-    if FPLCData.Find(PCommPort.getPortId,idx) then
+    if FPLCData.Find(PLCDataKey,idx) then
       plcData:=FPLCData.data[idx];
   finally
     FLGXGlobalMutex.Leave;
@@ -5015,7 +5288,7 @@ begin
 
       req.DCRC:=ehand;
 
-      SetLength(buff,min(Length(values), maxPDUSize-(10+IfThen((ehand AND $FF)<=$A3,2,0))));
+      SetLength(buff,min(Length(values), FMaxPDUSize-(10+IfThen((ehand AND $FF)<=$A3,2,0))));
       for i:=0 to High(buff) do begin
         IF ((lastOffset-tagrec.OffSet)+i)>High(Values) then
           writeln('FIX-ME: wrong offset calculation. ',{$i %FILE%},':',{$i %LINE%});
@@ -5176,6 +5449,69 @@ begin
     end;
   SetLength(Result, Length(Result)+1);
   Result[High(Result)]:=Copy(aName, start, MaxInt);
+end;
+
+function LGXEncodeRoutePath(const aRoute:String; out aPath:BYTES):Boolean;
+var
+  items:SysUtils.TStringArray;
+  i, k, port, link, start:LongInt;
+  addr:AnsiString;
+  extendedLink, extendedPort:Boolean;
+
+  procedure AddByte(b:Byte);
+  begin
+    SetLength(aPath, Length(aPath)+1);
+    aPath[High(aPath)]:=b;
+  end;
+
+begin
+  Result:=false;
+  SetLength(aPath, 0);
+  if Trim(aRoute)='' then exit(true);
+
+  items:=aRoute.Split([',']);
+  if Odd(Length(items)) then exit;
+
+  i:=0;
+  while i<Length(items) do begin
+    if not TryStrToInt(Trim(items[i]), port) or (port<1) or (port>$FFFF) then exit;
+    addr:=Trim(items[i+1]);
+    if (addr='') or (Length(addr)>255) then exit;
+
+    extendedPort:=port>14;
+    extendedLink:=(not TryStrToInt(addr, link)) or (link<0) or (link>255);
+
+    start:=Length(aPath);
+    //segmento de porta: bits 0-3 a porta ($F = estendida), bit 4 link estendido
+    //port segment: bits 0-3 the port ($F = extended), bit 4 extended link
+    if extendedPort then
+      AddByte($0F or ifthen(extendedLink, $10, 0))
+    else
+      AddByte(port or ifthen(extendedLink, $10, 0));
+
+    if extendedLink then begin
+      AddByte(Length(addr));
+      if extendedPort then begin
+        AddByte(port and $FF);
+        AddByte(port shr 8);
+      end;
+      for k:=1 to Length(addr) do
+        AddByte(Ord(addr[k]));
+    end else begin
+      if extendedPort then begin
+        AddByte(port and $FF);
+        AddByte(port shr 8);
+      end;
+      AddByte(link);
+    end;
+
+    //cada segmento de porta tem tamanho par / each port segment has an even size
+    if Odd(Length(aPath)-start) then
+      AddByte(0);
+
+    inc(i,2);
+  end;
+  Result:=true;
 end;
 
 function LGXTagListToTagInfos(const aTagList:TLGXTagInfoArray):TPLCTagInfoArray;

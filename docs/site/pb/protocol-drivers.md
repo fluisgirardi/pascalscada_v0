@@ -171,7 +171,7 @@ TPLCBlock<img alt="plcblock" src="http://www.pascalscada.com/wp-content/uploads/
 TPLCString<img alt="plcstring" src="http://www.pascalscada.com/wp-content/uploads/2016/08/plcstring.png"/></td>
 <td>
 <p>LongAddress — nome do tag Logix (ex.: <code>Motor1.Speed</code>, <code>MinhaString.DATA</code> para STRING)</p></td>
-<td>Endereçamento simbólico, como no TIA Portal/Studio 5000: não há offset de memória a configurar. Página dedicada em preparação.</td>
+<td>Endereçamento simbólico, como no TIA Portal/Studio 5000: não há offset de memória a configurar. <code>RoutePath</code> é a rota CIP do módulo Ethernet até a CPU, em pares porta,endereço: <code>1,0</code> (padrão, backplane, slot 0), <code>1,3</code> para uma CPU no slot 3, <code>1,2,2,192.168.10.5,1,0</code> para passar a outro chassi, vazio para um Micro800. <code>LargeForwardOpen</code> (ligado por padrão) pede uma conexão de 4002 bytes, que coloca muito mais tags em cada pedido, e volta sozinho para a de 504 bytes quando o CLP recusa; <code>ConnectionSize</code> diz qual foi aberta. Página dedicada em preparação.</td>
 </tr>
 </tbody>
 </table>
