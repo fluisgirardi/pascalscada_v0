@@ -78,6 +78,7 @@ Os demais eventos:
 | `OnValidadeSecurityCode(code)` | Levante uma exceção se o código não existir no seu cadastro — protege contra erros de digitação nos `SecurityCode` dos controles. |
 | `OnRegisterSecurityCode(code)` | Chamado para cada código novo que aparece na aplicação; grave-o no banco para ele aparecer na tela de permissões. |
 | `OnCheckUserChipCard` | Valida o código de um cartão RFID lido pelo `ChipCardReader`. |
+| `OnCheckTrustedUser(aUserLogin, aUID, aSource, var ValidUser)` | Valida um login sem senha feito com `LoginTrusted` — veja [Login sem senha](#trusted). Sem ele, `LoginTrusted` sempre recusa. |
 
 O exemplo `examples/laz_custom_user_management` implementa isso com três usuários fixos em código — bom para entender o mecanismo. O exemplo `examples/laz_customusermanagement` é uma implementação completa com **usuários, grupos e permissões em PostgreSQL** (via Zeos), incluindo as telas de cadastro de usuários, grupos e permissões e o hash MD5 das senhas — o modelo de banco está em `docs/db_user_groups_modelagem.xml`. Use-o como ponto de partida para o seu.
 
@@ -163,6 +164,32 @@ end;
 O fluxo no diálogo de login passa a ser: se há um cartão sobre o leitor, aparece o aviso *"Remova o cartão da leitora para continuar"*; com o leitor vazio, o diálogo abre e fica escutando — o operador pode digitar usuário e senha **ou** aproximar o cartão. Um cartão lido fecha o diálogo, chama `OnCheckUserChipCard` e, se válido, faz o login com o `userlogin`/`UserID` devolvidos. A [assinatura de supervisor](#actions) (`TPascalSCADACheckSpecialTokenAction`) também aceita cartão.
 
 Para outro tipo de leitor (serial, TCP, NFC), derive de `TChipCardReader` (unit `ChipCardReader`) e implemente `InitializeChipCard`, `ChipCardReady`, `IsEmptyChipCard`, `ChipCardRead` e `FinishChipCard`; o gerenciador de usuários não sabe qual leitor está por trás.
+
+##### Login sem senha: sessão já autenticada {#trusted}
+
+Quando **outro sistema já autenticou o usuário** — por exemplo uma sessão do LazWebDesktop, em que o operador digitou a senha no navegador — pedir a senha de novo no supervisório é redundante. `LoginTrusted(aUserLogin, aUID, aSource)` faz o login sem senha, com o login e o UID que esse sistema repassou:
+
+```pascal
+if WDSession.IdentityVerified then        // identidade veio pelo IPC com chave
+  if not Users.LoginTrusted(WDSession.UserName,
+                            StrToIntDef(WDSession.UserId, -1),
+                            'webdesktop') then
+    Users.Login;                           // conta inativa / UID não confere: pede a senha
+
+procedure TForm1.UsersCheckTrustedUser(const aUserLogin: UTF8String;
+  aUID: Integer; const aSource: UTF8String; var ValidUser: Boolean);
+begin
+  // aceite só as origens esperadas, e confira no seu cadastro que o login
+  // existe, está ativo e que o UID é dele
+  ValidUser := (aSource = 'webdesktop') and Usuarios.Ativo(aUserLogin, aUID);
+end;
+```
+
+* **A confiança está em quem chama.** Chame `LoginTrusted` só com uma identidade realmente verificada — nunca com valores lidos de variáveis de ambiente, tags, arquivos ou da linha de comando: quem os controla entra como qualquer usuário. No LazWebDesktop, só quando `WDSession.IdentityVerified` for `True`.
+* **Seguro por padrão.** A classe base sempre recusa; no `TCustomizedUserManagement` é preciso ligar `OnCheckTrustedUser`. `TCentralUserManagement` e `TWinCCUserManagement` não o implementam.
+* **`aSource`** diz de onde veio a identidade e vai para três lugares: o [log de segurança](/pb/logging/) (`login: ana (webdesktop)` em vez de `(password)`), o evento `OnCheckTrustedUser` (para aceitar só as origens esperadas) e a propriedade `LoginSource` enquanto o usuário estiver logado (`password`, `chip card` ou a origem; vazia após o `Logout`) — útil para exigir senha em ações críticas quando o login foi automático.
+* **Recusado** (retorna `False`, dispara `FailureLogin` e grava um aviso no log) com login ou origem vazios, UID negativo, caracteres de controle no login ou na origem (que forjariam linhas no log), com o diálogo de login aberto, ou quando o evento recusa ou levanta exceção.
+* Faça isso **só na abertura da sessão**: depois de um `Logout`, o próximo login deve pedir a senha.
 
 ##### Trilha de auditoria
 

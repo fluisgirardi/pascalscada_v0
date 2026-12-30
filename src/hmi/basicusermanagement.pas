@@ -27,6 +27,7 @@ type
 {}  FCurrentUserName,
 {}  FCurrentUserLogin:UTF8String;
     FUID:Integer;
+    FLoginSource:UTF8String;
 {}  FLoggedSince:TDateTime;
 {}  FInactiveTimeOut:Cardinal;
 {}  FLoginRetries:Cardinal;
@@ -57,6 +58,8 @@ type
 
     function CheckUserAndPassword({%H-}User, {%H-}Pass:UTF8String; out {%H-}UserID:Integer; {%H-}LoginAction:Boolean):Boolean; virtual;
     function CheckUserChipCard(aChipCardCode:UTF8String; var userlogin:UTF8String; var {%H-}UserID:Integer; {%H-}LoginAction:Boolean):Boolean; virtual;
+    //: Validates a login without password for LoginTrusted. Base: always false (nobody gets in).
+    function CheckTrustedUser(const {%H-}aUserLogin:UTF8String; {%H-}aUID:Integer; const {%H-}aSource:UTF8String):Boolean; virtual;
 
     function GetLoggedUser:Boolean; virtual;
     function GetCurrentUserName:UTF8String; virtual;
@@ -87,6 +90,28 @@ type
     destructor  Destroy; override;
     function    Login:Boolean; virtual; overload;
     function    Login(Userlogin, userpassword: UTF8String; var UID: Integer):Boolean; virtual;
+    {:
+      Logs in a user that somebody else already authenticated, without a
+      password: e.g. the user of a LazWebDesktop session, whose identity
+      came over the keyed IPC (WDSession.IdentityVerified). The trust is in
+      the caller: call it only with an identity that was really verified,
+      never with values read from the environment, a tag, a file or the
+      command line.
+
+      aSource names where the identity came from ('webdesktop'). It goes to
+      the security log in place of "password" ("login: ana (webdesktop)"),
+      to CheckTrustedUser (OnCheckTrustedUser) so the application can accept
+      only the sources it expects, and to LoginSource while the user stays
+      logged in.
+
+      Refused (false, FailureLogin, a warning in the log) with an empty login
+      or source, a negative UID, control characters in the login or the
+      source, while
+      the login dialog is open, or when CheckTrustedUser says no - the base
+      class always says no, so nothing logs in without a password unless the
+      user management implements it.
+    }
+    function    LoginTrusted(const aUserLogin:UTF8String; aUID:Integer; const aSource:UTF8String):Boolean; virtual;
     procedure   Logout; virtual;
     procedure   Manage; virtual;
 
@@ -108,6 +133,8 @@ type
     property UserLogged:Boolean read GetLoggedUser;
     property CurrentUserName:UTF8String read GetCurrentUserName;
     property CurrentUserLogin:UTF8String read GetCurrentUserLogin;
+    //: How the current user logged in: 'password', 'chip card' or the source given to LoginTrusted; '' when nobody is logged in.
+    property LoginSource:UTF8String read FLoginSource;
 
     //: Message returned by the server describing why the last login/CheckUserAndPassword call failed, when available.
     property LastLoginError:UTF8String read FLastLoginError;
@@ -222,8 +249,9 @@ begin
             end;
 
             FLoggedSince:=Now;
+            FLoginSource:=HowName(res);
             Result:=true;
-            LogSecurity(Self, llInfo, Format('login: %s (%s)', [FCurrentUserLogin, HowName(res)]));
+            LogSecurity(Self, llInfo, Format('login: %s (%s)', [FCurrentUserLogin, FLoginSource]));
             GetControlSecurityManager.UpdateControls;
             DoSuccessfulLogin;
             DoUserChanged;
@@ -271,6 +299,7 @@ begin
     FUID:=UID;
     FCurrentUserLogin:=Userlogin;
     FLoggedSince:=Now;
+    FLoginSource:=HowName(mrOK);
     Result:=true;
     LogSecurity(Self, llInfo, Format('login: %s (password)', [Userlogin]));
     GetControlSecurityManager.UpdateControls;
@@ -278,6 +307,56 @@ begin
     DoUserChanged;
   end else begin
     LogSecurity(Self, llWarning, Format('login failed: %s (password)', [Userlogin]));
+    DoFailureLogin;
+  end;
+end;
+
+function TBasicUserManagement.LoginTrusted(const aUserLogin: UTF8String;
+  aUID: Integer; const aSource: UTF8String): Boolean;
+
+  //login and source go into the log line: no line breaks or other control
+  //characters that could forge another entry
+  function Printable(const aText:UTF8String):Boolean;
+  var
+    i:Integer;
+  begin
+    Result:=Trim(aText)<>'';
+    if Result then
+      for i:=1 to Length(aText) do
+        if aText[i]<#32 then
+          exit(false);
+  end;
+
+  function Shown(const aText:UTF8String):UTF8String;
+  begin
+    if Printable(aText) then Result:=aText else Result:='?';
+  end;
+
+var
+  ok:Boolean;
+begin
+  Result:=false;
+  ok:=Printable(aUserLogin) and (aUID>=0) and Printable(aSource) and (frmLoginDlg=nil);
+  if ok then
+    try
+      ok:=CheckTrustedUser(aUserLogin, aUID, aSource);
+    except
+      ok:=false;
+    end;
+
+  if ok then begin
+    FLoggedUser:=true;
+    FUID:=aUID;
+    FCurrentUserLogin:=aUserLogin;
+    FLoggedSince:=Now;
+    FLoginSource:=aSource;
+    Result:=true;
+    LogSecurity(Self, llInfo, Format('login: %s (%s)', [aUserLogin, aSource]));
+    GetControlSecurityManager.UpdateControls;
+    DoSuccessfulLogin;
+    DoUserChanged;
+  end else begin
+    LogSecurity(Self, llWarning, Format('login failed: %s (%s)', [Shown(aUserLogin), Shown(aSource)]));
     DoFailureLogin;
   end;
 end;
@@ -293,6 +372,7 @@ begin
   FCurrentUserName:='';
   FCurrentUserLogin:='';
   FUID:=-1;
+  FLoginSource:='';
   FLoggedSince:=Now;
   GetControlSecurityManager.UpdateControls;
   if AUserChanged then
@@ -532,6 +612,12 @@ end;
 function TBasicUserManagement.CheckUserChipCard(aChipCardCode: UTF8String;
   var userlogin: UTF8String; var UserID: Integer; LoginAction: Boolean
   ): Boolean;
+begin
+  Result:=false;
+end;
+
+function TBasicUserManagement.CheckTrustedUser(const aUserLogin: UTF8String;
+  aUID: Integer; const aSource: UTF8String): Boolean;
 begin
   Result:=false;
 end;

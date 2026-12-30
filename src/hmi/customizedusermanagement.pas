@@ -10,6 +10,8 @@ uses
 type
   TCheckUserAndPasswordEvent = procedure(user, pass:UTF8String; out aUID:Integer; var ValidUser:Boolean; LoginAction:Boolean) of object;
   TCheckUserChipCard         = procedure(aChipCardCode: UTF8String; var  userlogin: UTF8String; var UserID: Integer; var ValidChipCard:Boolean; LoginAction: Boolean) of object;
+  //: Validates a login without password (LoginTrusted): the login must exist, be active and own aUID; check aSource too.
+  TCheckTrustedUserEvent     = procedure(const aUserLogin:UTF8String; aUID:Integer; const aSource:UTF8String; var ValidUser:Boolean) of object;
   TUserStillLoggedEvent      = procedure(var StillLogged:Boolean) of object;
   TGetUserNameAndLogin       = procedure(var UserInfo:UTF8String) of object;
   TManageUsersAndGroupsEvent = TNotifyEvent;
@@ -26,6 +28,7 @@ type
   private
     FCheckUserAndPasswordEvent:TCheckUserAndPasswordEvent;
     FCheckUserChipCardEvent   :TCheckUserChipCard;
+    FCheckTrustedUserEvent    :TCheckTrustedUserEvent;
     FGetUserName              :TGetUserNameAndLogin;
     FGetUserLogin             :TGetUserNameAndLogin;
     FManageUsersAndGroupsEvent:TManageUsersAndGroupsEvent;
@@ -38,6 +41,7 @@ type
   protected
     function CheckUserAndPassword(User, Pass:UTF8String; out UserID:Integer; LoginAction:Boolean):Boolean; override;
     function CheckUserChipCard(aChipCardCode: UTF8String; var userlogin: UTF8String; var UserID: Integer; LoginAction: Boolean): Boolean; override;
+    function CheckTrustedUser(const aUserLogin:UTF8String; aUID:Integer; const aSource:UTF8String):Boolean; override;
 
     function GetCurrentUserName:UTF8String; override;
     function GetCurrentUserLogin:UTF8String; override;
@@ -69,6 +73,8 @@ type
   published
     property OnCheckUserAndPass    :TCheckUserAndPasswordEvent read FCheckUserAndPasswordEvent write FCheckUserAndPasswordEvent;
     property OnCheckUserChipCard   :TCheckUserChipCard         read FCheckUserChipCardEvent    write FCheckUserChipCardEvent;
+    //: Without it LoginTrusted always refuses.
+    property OnCheckTrustedUser    :TCheckTrustedUserEvent     read FCheckTrustedUserEvent     write FCheckTrustedUserEvent;
     property OnGetUserName         :TGetUserNameAndLogin       read FGetUserName               write FGetUserName;
     property OnGetUserLogin        :TGetUserNameAndLogin       read FGetUserLogin              write FGetUserLogin;
     property OnManageUsersAndGroups:TManageUsersAndGroupsEvent read FManageUsersAndGroupsEvent write FManageUsersAndGroupsEvent;
@@ -107,6 +113,18 @@ begin
                               UserID,
                               Result,
                               LoginAction);
+  except
+    Result:=false;
+  end;
+end;
+
+function TCustomizedUserManagement.CheckTrustedUser(const aUserLogin: UTF8String;
+  aUID: Integer; const aSource: UTF8String): Boolean;
+begin
+  Result:=false;
+  try
+    if Assigned(FCheckTrustedUserEvent) then
+      FCheckTrustedUserEvent(aUserLogin, aUID, aSource, Result);
   except
     Result:=false;
   end;

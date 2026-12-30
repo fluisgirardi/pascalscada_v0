@@ -102,6 +102,11 @@ type
     FUserIdToGive:Integer;
     FGrantedCode:UTF8String;
     FCheckCalls:LongInt;
+    //login sem senha / login without password
+    FTrustedCalls:LongInt;
+    FTrustedLogin, FTrustedSource:UTF8String;
+    FTrustedUID:Integer;
+    FTrustedRaises:Boolean;
 
     procedure CountSuccess(Sender:TObject);
     procedure CountFailure(Sender:TObject);
@@ -110,6 +115,8 @@ type
     procedure AnswerUserAndPassword(user, pass:UTF8String; out aUID:Integer;
                                     var ValidUser:Boolean; LoginAction:Boolean);
     procedure GiveTheUserName(var UserInfo:UTF8String);
+    procedure AnswerTrustedUser(const aUserLogin:UTF8String; aUID:Integer;
+                                const aSource:UTF8String; var ValidUser:Boolean);
     procedure AnswerCanAccess(securityCode:UTF8String; var CanAccess:Boolean);
     procedure AnswerUIDCanAccess(aUID:Integer; securityCode:UTF8String; var CanAccess:Boolean);
     procedure AnswerUserLoginCanAccess(aUserLogin, securityCode:UTF8String; var CanAccess:Boolean);
@@ -136,6 +143,20 @@ type
     procedure LogoutWithNobodyLoggedInNotifiesNothing;
     procedure LogoutCallsTheEvent;
     procedure TheUserNameComesFromTheEventOnlyWhileLoggedIn;
+    procedure APasswordLoginSaysSoInTheSource;
+    procedure LogoutClearsTheLoginSource;
+
+    //login sem senha (LoginTrusted) / login without password
+    procedure ATrustedLoginWithoutTheEventIsRefused;
+    procedure TheBaseClassRefusesEveryTrustedLogin;
+    procedure ATrustedLoginAcceptedByTheEventLetsTheUserIn;
+    procedure TheEventReceivesTheLoginTheUidAndTheSource;
+    procedure ATrustedLoginNotifiesAndReportsTheChange;
+    procedure ATrustedLoginRefusedByTheEventKeepsNobodyIn;
+    procedure ATrustedLoginOfAnotherSourceIsRefused;
+    procedure ATrustedLoginNeedsALoginAUidAndASource;
+    procedure ControlCharactersInATrustedLoginAreRefused;
+    procedure AnEventThatRaisesRefusesTheTrustedLogin;
 
     //codigos de seguranca / security codes
     procedure ARegisteredCodeIsFound;
@@ -187,6 +208,11 @@ begin
   FOldUser:='';
   FNewUser:='';
   FCheckCalls:=0;
+  FTrustedCalls:=0;
+  FTrustedLogin:='';
+  FTrustedSource:='';
+  FTrustedUID:=-1;
+  FTrustedRaises:=false;
   FValidLogin:='fabio';
   FValidPass:='segredo';
   FUserIdToGive:=7;
@@ -236,6 +262,19 @@ begin
   ValidUser:=(user=FValidLogin) and (pass=FValidPass);
   if ValidUser then
     aUID:=FUserIdToGive;
+end;
+
+procedure TTestUserManagement.AnswerTrustedUser(const aUserLogin:UTF8String;
+  aUID:Integer; const aSource:UTF8String; var ValidUser:Boolean);
+begin
+  inc(FTrustedCalls);
+  FTrustedLogin:=aUserLogin;
+  FTrustedUID:=aUID;
+  FTrustedSource:=aSource;
+  if FTrustedRaises then
+    raise Exception.Create('banco fora do ar');
+  //o login existe, o UID e' dele e a origem e' a esperada
+  ValidUser:=(aUserLogin=FValidLogin) and (aUID=FUserIdToGive) and (aSource='webdesktop');
 end;
 
 procedure TTestUserManagement.GiveTheUserName(var UserInfo:UTF8String);
@@ -450,6 +489,149 @@ begin
 
   FUsers.Logout;
   AssertEquals('depois de sair, nome vazio de novo', '', FUsers.CurrentUserName);
+end;
+
+procedure TTestUserManagement.APasswordLoginSaysSoInTheSource;
+var
+  uid:Integer;
+begin
+  AssertEquals('ninguem logado, sem origem', '', FUsers.LoginSource);
+  uid:=-1;
+  FUsers.Login('fabio', 'segredo', uid);
+  AssertEquals('entrou com senha', 'password', FUsers.LoginSource);
+end;
+
+procedure TTestUserManagement.LogoutClearsTheLoginSource;
+begin
+  FUsers.OnCheckTrustedUser:=@AnswerTrustedUser;
+  FUsers.LoginTrusted('fabio', 7, 'webdesktop');
+
+  FUsers.Logout;
+
+  AssertEquals('origem limpa', '', FUsers.LoginSource);
+end;
+
+procedure TTestUserManagement.ATrustedLoginWithoutTheEventIsRefused;
+begin
+  //sem OnCheckTrustedUser ninguem entra sem senha
+  AssertFalse('recusado', FUsers.LoginTrusted('fabio', 7, 'webdesktop'));
+  AssertFalse('ninguem logado', FUsers.UserLogged);
+  AssertEquals('identificador continua invalido', -1, FUsers.UID);
+  AssertEquals('avisou a falha', 1, FFailureCount);
+end;
+
+procedure TTestUserManagement.TheBaseClassRefusesEveryTrustedLogin;
+var
+  basic:TBasicUserManagement;
+begin
+  FreeAndNil(FUsers);
+  basic:=TBasicUserManagement.Create(nil);
+  try
+    AssertFalse('a classe base nao sabe validar ninguem',
+                basic.LoginTrusted('fabio', 7, 'webdesktop'));
+    AssertFalse('ninguem logado', basic.UserLogged);
+  finally
+    basic.Free;
+  end;
+end;
+
+procedure TTestUserManagement.ATrustedLoginAcceptedByTheEventLetsTheUserIn;
+begin
+  FUsers.OnCheckTrustedUser:=@AnswerTrustedUser;
+
+  AssertTrue('aceito', FUsers.LoginTrusted('fabio', 7, 'webdesktop'));
+
+  AssertTrue('usuario logado', FUsers.UserLogged);
+  AssertEquals('login', 'fabio', FUsers.CurrentUserLogin);
+  AssertEquals('identificador', 7, FUsers.UID);
+  AssertEquals('origem', 'webdesktop', FUsers.LoginSource);
+  AssertEquals('a senha nao foi consultada', 0, FCheckCalls);
+end;
+
+procedure TTestUserManagement.TheEventReceivesTheLoginTheUidAndTheSource;
+begin
+  FUsers.OnCheckTrustedUser:=@AnswerTrustedUser;
+
+  FUsers.LoginTrusted('fabio', 7, 'webdesktop');
+
+  AssertEquals('uma consulta', 1, FTrustedCalls);
+  AssertEquals('login', 'fabio', FTrustedLogin);
+  AssertEquals('identificador', 7, FTrustedUID);
+  AssertEquals('origem', 'webdesktop', FTrustedSource);
+end;
+
+procedure TTestUserManagement.ATrustedLoginNotifiesAndReportsTheChange;
+begin
+  FUsers.OnCheckTrustedUser:=@AnswerTrustedUser;
+  FUsers.UserChanged:=@NoteUserChanged;
+
+  FUsers.LoginTrusted('fabio', 7, 'webdesktop');
+
+  AssertEquals('avisou o sucesso', 1, FSuccessCount);
+  AssertEquals('nenhuma falha', 0, FFailureCount);
+  AssertEquals('avisou a troca', 1, FUserChangedCount);
+  AssertEquals('novo usuario', 'fabio', FNewUser);
+end;
+
+procedure TTestUserManagement.ATrustedLoginRefusedByTheEventKeepsNobodyIn;
+begin
+  FUsers.OnCheckTrustedUser:=@AnswerTrustedUser;
+
+  //o UID 8 nao e' do fabio
+  AssertFalse('recusado', FUsers.LoginTrusted('fabio', 8, 'webdesktop'));
+
+  AssertFalse('ninguem logado', FUsers.UserLogged);
+  AssertEquals('nenhum login guardado', '', FUsers.CurrentUserLogin);
+  AssertEquals('identificador continua invalido', -1, FUsers.UID);
+  AssertEquals('sem origem', '', FUsers.LoginSource);
+  AssertEquals('avisou a falha', 1, FFailureCount);
+  AssertEquals('nenhum sucesso', 0, FSuccessCount);
+end;
+
+procedure TTestUserManagement.ATrustedLoginOfAnotherSourceIsRefused;
+begin
+  FUsers.OnCheckTrustedUser:=@AnswerTrustedUser;
+
+  AssertFalse('origem inesperada', FUsers.LoginTrusted('fabio', 7, 'linha de comando'));
+  AssertFalse('ninguem logado', FUsers.UserLogged);
+end;
+
+procedure TTestUserManagement.ATrustedLoginNeedsALoginAUidAndASource;
+begin
+  FUsers.OnCheckTrustedUser:=@AnswerTrustedUser;
+
+  AssertFalse('login vazio', FUsers.LoginTrusted('', 7, 'webdesktop'));
+  AssertFalse('login em branco', FUsers.LoginTrusted('  ', 7, 'webdesktop'));
+  AssertFalse('UID negativo', FUsers.LoginTrusted('fabio', -1, 'webdesktop'));
+  AssertFalse('origem vazia', FUsers.LoginTrusted('fabio', 7, ''));
+
+  AssertEquals('o evento nem foi consultado', 0, FTrustedCalls);
+  AssertFalse('ninguem logado', FUsers.UserLogged);
+  AssertEquals('cada recusa avisou a falha', 4, FFailureCount);
+end;
+
+procedure TTestUserManagement.ControlCharactersInATrustedLoginAreRefused;
+begin
+  FUsers.OnCheckTrustedUser:=@AnswerTrustedUser;
+
+  //uma quebra de linha forjaria outra linha no log de seguranca
+  AssertFalse('origem com quebra de linha',
+              FUsers.LoginTrusted('fabio', 7, 'webdesktop'#10'login: admin (password)'));
+  AssertFalse('login com quebra de linha',
+              FUsers.LoginTrusted('fabio'#13#10, 7, 'webdesktop'));
+
+  AssertEquals('o evento nem foi consultado', 0, FTrustedCalls);
+  AssertFalse('ninguem logado', FUsers.UserLogged);
+end;
+
+procedure TTestUserManagement.AnEventThatRaisesRefusesTheTrustedLogin;
+begin
+  FUsers.OnCheckTrustedUser:=@AnswerTrustedUser;
+  FTrustedRaises:=true;
+
+  AssertFalse('excecao = recusa', FUsers.LoginTrusted('fabio', 7, 'webdesktop'));
+  AssertFalse('ninguem logado', FUsers.UserLogged);
+  AssertEquals('avisou a falha', 1, FFailureCount);
 end;
 
 procedure TTestUserManagement.ARegisteredCodeIsFound;

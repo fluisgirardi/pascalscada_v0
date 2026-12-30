@@ -40,6 +40,7 @@ type
     FLog:TLogCollector;
     procedure CheckUser(user, pass:UTF8String; out aUID:Integer; var ValidUser:Boolean; LoginAction:Boolean);
     procedure AllowEverything(securityCode:UTF8String; var CanAccess:Boolean);
+    procedure CheckTrusted(const aUserLogin:UTF8String; aUID:Integer; const aSource:UTF8String; var ValidUser:Boolean);
     procedure CheckNoPassword;
   protected
     procedure SetUp; override;
@@ -48,6 +49,9 @@ type
     procedure ALoginIsPostedWithTheUser;
     procedure AFailedLoginIsAWarning;
     procedure ALogoutIsPosted;
+    procedure ATrustedLoginIsPostedWithItsSource;
+    procedure AFailedTrustedLoginIsAWarningWithItsSource;
+    procedure ATrustedLoginCannotForgeALogLine;
     procedure AccessGrantedToTheLoggedUserIsPosted;
   end;
 
@@ -119,6 +123,12 @@ begin
   CanAccess := true;
 end;
 
+procedure TTestSecurityLog.CheckTrusted(const aUserLogin:UTF8String; aUID:Integer;
+  const aSource:UTF8String; var ValidUser:Boolean);
+begin
+  ValidUser := (aUserLogin='fabio') and (aUID=7);
+end;
+
 procedure TTestSecurityLog.CheckNoPassword;
 var
   i:Integer;
@@ -168,6 +178,46 @@ begin
   AssertTrue('flush', FLog.Flush);
   AssertTrue('posted'+FLog.Dump, FLog.IndexOf(lcSecurity, 'logout: fabio')>=0);
   AssertEquals('only once'+FLog.Dump, -1, FLog.IndexOf(lcSecurity, 'logout', FLog.IndexOf(lcSecurity, 'logout')+1));
+end;
+
+procedure TTestSecurityLog.ATrustedLoginIsPostedWithItsSource;
+var
+  i:Integer;
+begin
+  FUsers.OnCheckTrustedUser := @CheckTrusted;
+  AssertTrue('login', FUsers.LoginTrusted('fabio', 7, 'webdesktop'));
+  AssertTrue('flush', FLog.Flush);
+  i := FLog.IndexOf(lcSecurity, 'login: ');
+  AssertTrue('posted'+FLog.Dump, i>=0);
+  AssertEquals('message', 'login: fabio (webdesktop)', FLog[i].Msg);
+  AssertEquals('info', PSLogLevelName(llInfo), PSLogLevelName(FLog[i].Level));
+  AssertEquals('source', 'Users', FLog[i].Source);
+end;
+
+procedure TTestSecurityLog.AFailedTrustedLoginIsAWarningWithItsSource;
+var
+  i:Integer;
+begin
+  FUsers.OnCheckTrustedUser := @CheckTrusted;
+  AssertFalse('refused', FUsers.LoginTrusted('fabio', 8, 'webdesktop'));
+  AssertTrue('flush', FLog.Flush);
+  i := FLog.IndexOf(lcSecurity, 'login failed');
+  AssertTrue('posted'+FLog.Dump, i>=0);
+  AssertEquals('message', 'login failed: fabio (webdesktop)', FLog[i].Msg);
+  AssertEquals('warning', PSLogLevelName(llWarning), PSLogLevelName(FLog[i].Level));
+end;
+
+procedure TTestSecurityLog.ATrustedLoginCannotForgeALogLine;
+var
+  i:Integer;
+begin
+  FUsers.OnCheckTrustedUser := @CheckTrusted;
+  AssertFalse('refused', FUsers.LoginTrusted('fabio', 7, 'x'#10'login: admin (password)'));
+  AssertTrue('flush', FLog.Flush);
+  i := FLog.IndexOf(lcSecurity, 'login failed');
+  AssertTrue('posted'+FLog.Dump, i>=0);
+  AssertEquals('the source is not written', 'login failed: fabio (?)', FLog[i].Msg);
+  AssertEquals('no forged login'+FLog.Dump, -1, FLog.IndexOf(lcSecurity, 'login: '));
 end;
 
 procedure TTestSecurityLog.AccessGrantedToTheLoggedUserIsPosted;

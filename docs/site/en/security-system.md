@@ -78,6 +78,7 @@ The other events:
 | `OnValidadeSecurityCode(code)` | Raise an exception if the code does not exist in your records — protects against typos in the controls' `SecurityCode`. |
 | `OnRegisterSecurityCode(code)` | Called for each new code that shows up in the application; store it so it appears on the permissions screen. |
 | `OnCheckUserChipCard` | Validates the code of an RFID card read by the `ChipCardReader`. |
+| `OnCheckTrustedUser(aUserLogin, aUID, aSource, var ValidUser)` | Validates a login without password made with `LoginTrusted` — see [Login without password](#trusted). Without it, `LoginTrusted` always refuses. |
 
 The `examples/laz_custom_user_management` example implements this with three hard-coded users — good for understanding the mechanism. The `examples/laz_customusermanagement` example is a complete implementation with **users, groups and permissions in PostgreSQL** (through Zeos), including the user, group and permission screens and MD5 password hashing — the database model is in `docs/db_user_groups_modelagem.xml`. Use it as the starting point for your own.
 
@@ -163,6 +164,32 @@ end;
 The login dialog flow becomes: if a card is sitting on the reader, the warning *"Remove the card from the reader to continue"* shows; with the reader empty, the dialog opens and listens — the operator may type user and password **or** hold the card. A card read closes the dialog, calls `OnCheckUserChipCard` and, if valid, logs in with the returned `userlogin`/`UserID`. The [supervisor signature](#actions) (`TPascalSCADACheckSpecialTokenAction`) accepts cards too.
 
 For another kind of reader (serial, TCP, NFC), derive from `TChipCardReader` (unit `ChipCardReader`) and implement `InitializeChipCard`, `ChipCardReady`, `IsEmptyChipCard`, `ChipCardRead` and `FinishChipCard`; the user manager does not know which reader is behind it.
+
+##### Login without password: an already authenticated session {#trusted}
+
+When **another system already authenticated the user** — for example a LazWebDesktop session, where the operator typed the password in the browser — asking for the password again in the HMI is redundant. `LoginTrusted(aUserLogin, aUID, aSource)` logs in without a password, with the login and UID that system passed on:
+
+```pascal
+if WDSession.IdentityVerified then        // the identity came over the keyed IPC
+  if not Users.LoginTrusted(WDSession.UserName,
+                            StrToIntDef(WDSession.UserId, -1),
+                            'webdesktop') then
+    Users.Login;                           // inactive account / UID mismatch: ask for the password
+
+procedure TForm1.UsersCheckTrustedUser(const aUserLogin: UTF8String;
+  aUID: Integer; const aSource: UTF8String; var ValidUser: Boolean);
+begin
+  // accept only the sources you expect, and check in your user base that
+  // the login exists, is active and owns the UID
+  ValidUser := (aSource = 'webdesktop') and Users.IsActive(aUserLogin, aUID);
+end;
+```
+
+* **The trust is in the caller.** Call `LoginTrusted` only with an identity that was really verified — never with values read from environment variables, tags, files or the command line: whoever controls them gets in as any user. In LazWebDesktop, only when `WDSession.IdentityVerified` is `True`.
+* **Safe by default.** The base class always refuses; `TCustomizedUserManagement` needs `OnCheckTrustedUser`. `TCentralUserManagement` and `TWinCCUserManagement` do not implement it.
+* **`aSource`** says where the identity came from and goes to three places: the [security log](/logging/) (`login: ana (webdesktop)` instead of `(password)`), the `OnCheckTrustedUser` event (to accept only the expected sources) and the `LoginSource` property while the user stays logged in (`password`, `chip card` or the source; empty after `Logout`) — useful to require a password for critical actions when the login was automatic.
+* **Refused** (returns `False`, fires `FailureLogin` and writes a warning to the log) with an empty login or source, a negative UID, control characters in the login or the source (they would forge log lines), while the login dialog is open, or when the event refuses or raises.
+* Do it **only when the session opens**: after a `Logout`, the next login should ask for the password.
 
 ##### Audit log
 
