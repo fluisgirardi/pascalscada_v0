@@ -954,6 +954,13 @@ type
     //(or the BOOL array's DWORD) holding the bit
     ReadPath:AnsiString;
     Bit:LongInt; //-1: nao e' bit / not a bit
+    //o caminho codificado de ReadPath (pelo Instance ID, se UseInstanceIDs);
+    //ExpectType: o tipo que a resposta tem que ter (0 = nao confere)
+    //ReadPath's encoded path (by Instance ID, if UseInstanceIDs); ExpectType:
+    //the type the reply must carry (0 = not checked)
+    ReadPathData:BYTES;
+    ByID:Boolean;
+    ExpectType:Word;
 
     Index,
     UpdateRate,
@@ -1018,8 +1025,11 @@ type
     FLargeForwardOpen:Boolean;
     FLargeRejected:Boolean;
     FLargeFailures:Integer;
+    FUseInstanceIDs:Boolean;
+    FReloadTagList:Integer;
     FConnectionSize:Integer;
     FMaxPDUSize:Integer;
+    procedure SetUseInstanceIDs(AValue:Boolean);
     procedure SetRoutePath(const AValue:String);
     procedure SetLargeForwardOpen(AValue:Boolean);
     function  IsRoutePathStored:Boolean;
@@ -1062,6 +1072,17 @@ type
     }
     function  ResolveBitAddress(const aPath:String; out aReadPath:String; out aBit:Integer;
                                 aLoadList:Boolean = false):Boolean;
+    {:
+    O caminho CIP de leitura de aPath. Com UseInstanceIDs e o tag base na lista
+    do CLP, o segmento simbolico do tag base vira o Instance ID (20 6B 25 00 id);
+    o resto (indices, membros) continua igual. aExpectType e' o tipo que a
+    resposta deve trazer, quando da' para saber (0 se nao).
+    }
+    function  ReadPathData(const aPath:String; out aByID:Boolean; out aExpectType:Word):BYTES;
+    //: uma leitura pelo ID falhou ou trouxe outro tipo: a lista do CLP mudou / a read by ID failed or brought another type: the PLC list changed
+    procedure InstanceIDStale(const aPath:String);
+    //: @true se a lista do CLP sera' lida de novo na proxima varredura / @true if the PLC list will be read again on the next scan
+    function  TagListReloadPending:Boolean;
     function  WriteBit(const aReadPath:String; aBit:Integer; aValue:Boolean):TProtocolIOResult;
     //: poe um tag na lista do CLP em cache (testes) / puts a tag in the cached PLC list (tests)
     procedure AddKnownPLCTag(const aTag:TLGXTag);
@@ -1175,6 +1196,25 @@ type
     @seealso(ConnectionSize)
     }
     property LargeForwardOpen:Boolean read FLargeForwardOpen write SetLargeForwardOpen default true;
+    {:
+    @true: as leituras pedem o tag pelo Instance ID do simbolo (o numero que a
+    navegacao da lista de tags traz) em vez do nome. O pedido fica menor - um
+    tag 'Linha1_Motor_Velocidade' vira 6 bytes em vez de 26 - e cabem mais tags
+    em cada pacote. Membros e indices continuam pelo nome/indice
+    ('Motor[3].Vel' = ID de Motor, [3], 'Vel').
+
+    So' vale para tags que estao na lista do CLP; os outros seguem pelo nome.
+    As escritas sao sempre pelo nome.
+
+    @bold(Cuidado): o CLP renumera os simbolos quando o programa e' baixado
+    (download) com tags novos ou apagados. Uma leitura pelo ID que falha
+    ($04/$05) ou que traz um tipo diferente do esperado descarta a lista do
+    CLP, que e' lida de novo na varredura seguinte; mas um ID que passou a
+    apontar para outro tag do MESMO tipo nao tem como ser percebido. Por isso o
+    padrao e' @false: ligue so' quando o programa do CLP nao muda com a
+    aplicacao rodando, ou chame ClearTagListCache depois de cada download.
+    }
+    property UseInstanceIDs:Boolean read FUseInstanceIDs write SetUseInstanceIDs default false;
   end;
 
 
@@ -3449,6 +3489,8 @@ begin
   FLargeForwardOpen:=true;
   FLargeRejected:=false;
   FLargeFailures:=0;
+  FUseInstanceIDs:=false;
+  FReloadTagList:=0;
   FConnectionSize:=0;
   FMaxPDUSize:=LGX_CONN_SIZE_NORMAL-LGX_CONN_OVERHEAD;
   PReadSomethingAlways:=true;
@@ -3512,6 +3554,103 @@ begin
     FWriteCS.Leave;
     FPause.SetEvent;
   end;
+end;
+
+procedure TLGXDriver.SetUseInstanceIDs(AValue: Boolean);
+begin
+  FUseInstanceIDs:=AValue;
+end;
+
+function TLGXDriver.ReadPathData(const aPath: String; out aByID: Boolean; out
+  aExpectType: Word): BYTES;
+var
+  parts: hsutils.TStringArray;
+  baseName, rest: String;
+  segIdx, o, segLen, seg, p: Integer;
+  t: TLGXTag;
+  idSeg: BYTES;
+begin
+  aByID:=false;
+  aExpectType:=0;
+  Result:=EncodeTagPath(aPath);
+  if not FUseInstanceIDs then exit;
+
+  //o tag base: o primeiro nome, ou 'Program:X.Nome' num tag de programa
+  //the base tag: the first name, or 'Program:X.Name' on a program tag
+  parts:=ExplodeString('.', aPath);
+  if Length(parts)=0 then exit;
+  if Pos('program:', LowerCase(parts[0]))=1 then begin
+    if Length(parts)<2 then exit;
+    segIdx:=1;
+    baseName:=parts[0]+'.'+parts[1];
+  end else begin
+    segIdx:=0;
+    baseName:=parts[0];
+  end;
+  p:=Pos('[', baseName);
+  if p>0 then
+    baseName:=Copy(baseName, 1, p-1);
+
+  if not FindPLCTag(baseName, t) then exit;
+  if (t.instance_id<=0) or (LowerCase(t.name)<>LowerCase(baseName)) then exit;
+
+  //acha o segmento simbolico segIdx ($91) e troca pelo Instance ID
+  //finds symbolic segment segIdx ($91) and swaps it for the Instance ID
+  o:=0;
+  seg:=0;
+  segLen:=0;
+  while o<Length(Result) do begin
+    case Result[o] of
+      $91: begin
+        segLen:=2+Result[o+1]+(Result[o+1] mod 2);
+        if seg=segIdx then break;
+        inc(seg);
+        inc(o, segLen);
+      end;
+      $28: inc(o,2);
+      $29: inc(o,4);
+      $2A: inc(o,6);
+    else
+      exit; //nao esperado: fica pelo nome / not expected: stays by name
+    end;
+  end;
+  if (o>=Length(Result)) or (seg<>segIdx) then exit;
+
+  if t.instance_id<=$FFFF then begin
+    SetLength(idSeg, 6);
+    idSeg[0]:=$20; idSeg[1]:=$6B; idSeg[2]:=$25; idSeg[3]:=$00;
+    PWord(@idSeg[4])^:=t.instance_id;
+  end else begin
+    SetLength(idSeg, 8);
+    idSeg[0]:=$20; idSeg[1]:=$6B; idSeg[2]:=$26; idSeg[3]:=$00;
+    PLongWord(@idSeg[4])^:=LongWord(t.instance_id);
+  end;
+  Result:=Concat(Copy(Result, 0, o), idSeg, Copy(Result, o+segLen, MaxInt));
+  aByID:=true;
+
+  //sem membro depois do tag base, a resposta traz o tipo do tag (ou do seu
+  //elemento): da' para conferir. Estruturas e arrays de BOOL vem com outro
+  //tipo na resposta e nao se conferem.
+  //with no member after the base tag, the reply carries the tag's (or its
+  //element's) type: it can be checked. Structures and BOOL arrays come with
+  //another type in the reply and are not checked.
+  rest:=Copy(aPath, Length(baseName)+1, MaxInt);
+  if (Pos('.', rest)=0) and ((t.aType and TYPE_IS_STRUCT)=0) and
+     ((t.aType and $FF)<>TAG_CIP_TYPE_BOOL) then
+    aExpectType:=t.aType and $FF;
+end;
+
+procedure TLGXDriver.InstanceIDStale(const aPath: String);
+begin
+  {$IFNDEF WINDOWS}
+  writeln('WARNING: the Instance ID read of "',aPath,'" failed or brought another type; the PLC tag list will be read again');
+  {$ENDIF}
+  InterlockedExchange(FReloadTagList, 1);
+end;
+
+function TLGXDriver.TagListReloadPending: Boolean;
+begin
+  Result:=InterlockedExchange(FReloadTagList, FReloadTagList)<>0;
 end;
 
 function TLGXDriver.IsRoutePathStored: Boolean;
@@ -4977,6 +5116,7 @@ var
   begin
     info.Tag          := aTag;
     ResolveBitAddress(aTag, info.ReadPath, info.Bit);
+    info.ReadPathData:=ReadPathData(info.ReadPath, info.ByID, info.ExpectType);
     info.Index        := index;
     info.LastUpdate   := LastUpdate;
     info.UpdateRate   := UpdateRate;
@@ -4999,7 +5139,7 @@ var
     pkgaux: TCIPMultiTagReadRply;
 
     auxdataReal: TArrayOfDouble;
-    auxdata, reqByID: BYTES;
+    auxdata: BYTES;
     pkgaux2: TCIPReadTagFragRply;
     tr2: TLGXTag;
     tn: String;
@@ -5016,13 +5156,6 @@ var
     end;
 
 
-    SetLength(reqByID,6);
-    reqByID[0]:=$20;
-    reqByID[1]:=$6b;
-    reqByID[2]:=$25;
-    reqByID[3]:=$00;
-    reqByID[4]:=$00;
-    reqByID[5]:=$00;
     incomingCIPSize:=6;
     multi:=TCIPMultiTagReadReq.Create;
     multiList:=TStringList.Create;
@@ -5044,15 +5177,10 @@ var
                 ReqCount:=(EntireTagList.Items[r].Size div plcData^.TagList.Data[idx].elem_size)+ifthen((EntireTagList.Items[r].Size mod plcData^.TagList.Data[idx].elem_size)<>0,1);
               delta:=2+6+ReqCount*plcData^.TagList.Data[idx].elem_size;
               if ((incomingCIPSize+delta)<FMaxPDUSize) then begin
-                //toDO check if it supports req by ID
-                if false and (plcData^.TagList.Data[idx].instance_id>0) then begin
-                  PWord(@reqByID[4])^:=plcData^.TagList.Data[idx].instance_id;
-                  addIdx:=multi.AddItem(reqByID,ReqCount);
-                  addStrIdx:=multiList.Add('Instance ID: '+plcData^.TagList.Data[idx].instance_id.ToHexString+', count='+ReqCount.ToString);
-                end else begin
-                  addIdx:=multi.AddItem(EntireTagList.Items[r].ReadPath,ReqCount);
-                  addStrIdx:=multiList.Add(EntireTagList.Items[r].Tag+', count='+ReqCount.ToString);
-                end;
+                //o caminho ja' vem codificado (pelo nome ou pelo Instance ID)
+                //the path comes already encoded (by name or by Instance ID)
+                addIdx:=multi.AddItem(EntireTagList.Items[r].ReadPathData,ReqCount);
+                addStrIdx:=multiList.Add(EntireTagList.Items[r].Tag+', count='+ReqCount.ToString);
 
                 aux3:=multi.GetPacketSize;
                 if aux3<FMaxPDUSize then
@@ -5103,6 +5231,17 @@ var
           then begin
             pkgaux:=TCIPMultiTagReadRply(TCPFConnectedDataItem(TEIPSendUnitDataPDU(response).SendUnitDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket);
             for r:=0 to pkgaux.ReplyCount-1 do begin
+              //pelo ID: erro de caminho ou tipo diferente = lista do CLP velha
+              //by ID: path error or another type = stale PLC list
+              if EntireTagList.Items[r].ByID and
+                 ((pkgaux.Reply[r].Status in [$04,$05]) or
+                  ((pkgaux.Reply[r].Status=0) and (EntireTagList.Items[r].ExpectType<>0) and
+                   (pkgaux.Reply[r].IsStructure or ((pkgaux.Reply[r].DataType and $FF)<>EntireTagList.Items[r].ExpectType))))
+              then begin
+                InstanceIDStale(EntireTagList.Items[r].Tag);
+                FTagList.Data[EntireTagList.Items[r].Index]^.mm.SetFault(0,EntireTagList.Items[r].Size,1,ioObjectNotExists,true);
+                continue;
+              end;
               case pkgaux.Reply[r].Status of
                 0: begin
                   auxdata:=pkgaux.Reply[r].Data;
@@ -5158,7 +5297,7 @@ var
         NeedSleep:=0;
         repeat
           single:=TCIPReadTagFragReq.Create;
-          single.RequestPath:=EntireTagList.Items[ItemReq].ReadPath;
+          single.ReqPathData:=EntireTagList.Items[ItemReq].ReadPathData;
           single.ReqOffset:=ReqOffset;
           if fUnknownTag or (EntireTagList.Items[ItemReq].Bit>=0) then
             single.ReqCount := 1
@@ -5176,6 +5315,8 @@ var
             then begin
               pkgaux2:=TCIPReadTagFragRply(TCPFConnectedDataItem(TEIPSendUnitDataPDU(response).SendUnitDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket);
               responseStatus := pkgaux2.Status;
+              if EntireTagList.Items[ItemReq].ByID and (pkgaux2.Status in [$04,$05]) then
+                InstanceIDStale(EntireTagList.Items[ItemReq].Tag);
               case pkgaux2.Status of
                 0, $06: begin
                   auxdata:=pkgaux2.Data;
@@ -5272,6 +5413,8 @@ begin
   end;
 
   if Assigned(PCommPort) and PCommPort.ReallyActive and (GetConnectionID<>0) then begin
+    if InterlockedExchange(FReloadTagList, 0)<>0 then
+      ClearTagListCache;
     LoadLGXTagList;
 
     try
@@ -5431,6 +5574,9 @@ var
   readPath: String;
   bitNo: Integer;
   bitValues: TArrayOfDouble;
+  readData: BYTES;
+  byID: Boolean;
+  expectType: Word;
 begin
   if (InterlockedExchange(FTerminating,FTerminating)<>0) or (csDestroying in ComponentState) or TestDone then begin
     InterlockedExchange(FTerminating, 1);
@@ -5442,6 +5588,7 @@ begin
   //num endereco de bit le-se o inteiro que o contem
   //on a bit address the integer holding it is read
   ResolveBitAddress(tagrec.Path, readPath, bitNo, true);
+  readData:=ReadPathData(readPath, byID, expectType);
 
   try
     FLGXGlobalMutex.Enter;
@@ -5470,7 +5617,7 @@ begin
   repeat
     repeat
       req:=TCIPReadTagFragReq.Create;
-      req.RequestPath:=readPath;
+      req.ReqPathData:=readData;
       req.ReqOffset:=lastOffset;
 
       if (esize>0) and (bitNo<0) then
@@ -5523,6 +5670,12 @@ begin
       end;
     until RplySt<>6;
   until (Length(buff)>=tagrec.Size) or (RplySt=0) or (RplySt<>6);
+
+  if byID and ((RplySt in [$04,$05]) or
+               ((RplySt=0) and (expectType<>0) and (RplyIsStruct or ((RplyDT and $FF)<>expectType)))) then begin
+    InstanceIDStale(tagrec.Path);
+    RplySt:=$05;
+  end;
 
   if (RplySt=0) and (bitNo>=0) then begin
     bitValues:=LGXBitValues(buff, bitNo, tagrec.Size);

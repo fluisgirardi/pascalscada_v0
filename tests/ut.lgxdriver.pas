@@ -71,6 +71,7 @@ type
     procedure LoseTheLink;
     //: o CLP tem este tag (como se a lista tivesse sido lida) / the PLC has this tag (as if the list had been read)
     procedure KnowsTag(const aTag:TLGXTag);
+    function  ReloadPending:Boolean;
     function WriteNow(const aTag:AnsiString; const aValues:array of Double):TProtocolIOResult;
   end;
 
@@ -138,6 +139,19 @@ type
     procedure AReadModifyWriteErrorBecomesTheMappedResult;
     procedure ABitOfARealIsRefusedWithoutWriting;
     procedure ABitBeyondTheIntegerIsRefusedWithoutWriting;
+
+    //Instance ID / Instance ID
+    procedure AKnownTagIsReadByItsInstanceID;
+    procedure AnArrayElementKeepsItsIndexAfterTheID;
+    procedure AMemberKeepsItsNameAfterTheID;
+    procedure AProgramTagKeepsTheProgramSegment;
+    procedure AnIDAbove65535UsesA32BitSegment;
+    procedure AnUnknownTagStaysByName;
+    procedure InstanceIDsAreOffByDefault;
+    procedure WritesStayByName;
+    procedure AnotherTypeInTheReplyMeansAStaleID;
+    procedure APathErrorByIDMeansAStaleID;
+    procedure AnErrorByNameDoesNotReloadTheList;
   end;
 
   { TTestLGXBits }
@@ -458,6 +472,11 @@ end;
 procedure TLGXProbe.KnowsTag(const aTag:TLGXTag);
 begin
   AddKnownPLCTag(aTag);
+end;
+
+function TLGXProbe.ReloadPending:Boolean;
+begin
+  Result:=TagListReloadPending;
 end;
 
 function TLGXProbe.ReadNow(const aTag:AnsiString; aSize:LongInt; out aValues:TArrayOfDouble):TProtocolIOResult;
@@ -1178,6 +1197,180 @@ begin
 
   AssertEquals(Ord(ioIllegalRegAddress), Ord(FDrv.WriteNow('MySint.8', [1])));
   AssertEquals('reg, fo, tipo: nada escrito', 3, FPort.WriteCount);
+end;
+
+//---- Instance ID -------------------------------------------------------------
+
+function PLCTag(const aName:String; aType:Word; aID:LongInt; aDims:Byte = 0):TLGXTag;
+begin
+  FillChar(Result, SizeOf(Result), 0);
+  Result.name:=aName;
+  Result.aType:=aType;
+  Result.elem_size:=4;
+  Result.elem_count:=1;
+  Result.num_dimensions:=aDims;
+  Result.instance_id:=aID;
+end;
+
+procedure TTestLGXOverAPort.AKnownTagIsReadByItsInstanceID;
+var
+  v:TArrayOfDouble;
+begin
+  FDrv.UseInstanceIDs:=true;
+  QueueRegAndFO;
+  FDrv.KnowsTag(PLCTag('MyTag', TAG_CIP_TYPE_DINT, $1234));
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [42,0,0,0]);
+
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('MyTag', 4, v)));
+  AssertEquals('o valor', 42, v[0], 0);
+  //20 6B (classe Symbol) 25 00 (instancia de 16 bits) 34 12
+  //20 6B (Symbol class) 25 00 (16-bit instance) 34 12
+  AssertBytesEqual('pelo ID', BytesOf('52 03 20 6B 25 00 34 12 01 00'),
+                   Copy(UnitCIP(FPort.WrittenFrame(2)), 0, 10));
+  AssertFalse('lista boa', FDrv.ReloadPending);
+end;
+
+procedure TTestLGXOverAPort.AnArrayElementKeepsItsIndexAfterTheID;
+var
+  v:TArrayOfDouble;
+begin
+  FDrv.UseInstanceIDs:=true;
+  QueueRegAndFO;
+  FDrv.KnowsTag(PLCTag('Arr', $2000 or TAG_CIP_TYPE_DINT, 7, 1));
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [1,0,0,0]);
+
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('Arr[3]', 4, v)));
+  AssertBytesEqual('ID e o indice', BytesOf('52 04 20 6B 25 00 07 00 28 03 01 00'),
+                   Copy(UnitCIP(FPort.WrittenFrame(2)), 0, 12));
+end;
+
+procedure TTestLGXOverAPort.AMemberKeepsItsNameAfterTheID;
+var
+  v:TArrayOfDouble;
+begin
+  FDrv.UseInstanceIDs:=true;
+  QueueRegAndFO;
+  FDrv.KnowsTag(PLCTag('Motor', $8123, 9));
+  QueueReadReply(0, TAG_CIP_TYPE_REAL, [0,0,$80,$3F]);
+
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('Motor.Vel', 4, v)));
+  AssertBytesEqual('ID e o membro', BytesOf('52 06 20 6B 25 00 09 00 91 03 56 65 6C 00 01 00'),
+                   Copy(UnitCIP(FPort.WrittenFrame(2)), 0, 16));
+  AssertFalse('membro: tipo nao conferido', FDrv.ReloadPending);
+end;
+
+procedure TTestLGXOverAPort.AProgramTagKeepsTheProgramSegment;
+var
+  v:TArrayOfDouble;
+begin
+  FDrv.UseInstanceIDs:=true;
+  QueueRegAndFO;
+  FDrv.KnowsTag(PLCTag('Program:Main.Cnt', TAG_CIP_TYPE_DINT, 5));
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [1,0,0,0]);
+
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('Program:Main.Cnt', 4, v)));
+  //91 0C "Program:Main" e o ID dentro do programa
+  //91 0C "Program:Main" and the ID inside the program
+  AssertBytesEqual('programa e ID',
+    BytesOf('52 0A 91 0C 50 72 6F 67 72 61 6D 3A 4D 61 69 6E 20 6B 25 00 05 00 01 00'),
+    Copy(UnitCIP(FPort.WrittenFrame(2)), 0, 24));
+end;
+
+procedure TTestLGXOverAPort.AnIDAbove65535UsesA32BitSegment;
+var
+  v:TArrayOfDouble;
+begin
+  FDrv.UseInstanceIDs:=true;
+  QueueRegAndFO;
+  FDrv.KnowsTag(PLCTag('MyTag', TAG_CIP_TYPE_DINT, $12345));
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [1,0,0,0]);
+
+  FDrv.ReadNow('MyTag', 4, v);
+  AssertBytesEqual('26 00 e 4 bytes', BytesOf('52 04 20 6B 26 00 45 23 01 00 01 00'),
+                   Copy(UnitCIP(FPort.WrittenFrame(2)), 0, 12));
+end;
+
+procedure TTestLGXOverAPort.AnUnknownTagStaysByName;
+var
+  v:TArrayOfDouble;
+begin
+  FDrv.UseInstanceIDs:=true;
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [1,0,0,0]);
+
+  FDrv.ReadNow('MyTag', 4, v);
+  AssertBytesEqual('pelo nome', BytesOf('52 04 91 05 4D 79 54 61 67 00'),
+                   Copy(UnitCIP(FPort.WrittenFrame(2)), 0, 10));
+end;
+
+procedure TTestLGXOverAPort.InstanceIDsAreOffByDefault;
+var
+  v:TArrayOfDouble;
+begin
+  AssertFalse('desligado', FDrv.UseInstanceIDs);
+  QueueRegAndFO;
+  FDrv.KnowsTag(PLCTag('MyTag', TAG_CIP_TYPE_DINT, $1234));
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [1,0,0,0]);
+
+  FDrv.ReadNow('MyTag', 4, v);
+  AssertBytesEqual('pelo nome', BytesOf('52 04 91 05 4D 79 54 61 67 00'),
+                   Copy(UnitCIP(FPort.WrittenFrame(2)), 0, 10));
+end;
+
+procedure TTestLGXOverAPort.WritesStayByName;
+begin
+  //um ID velho numa escrita gravaria em outro tag: escreve-se sempre pelo nome
+  //a stale ID on a write would store into another tag: writes always go by name
+  FDrv.UseInstanceIDs:=true;
+  QueueRegAndFO;
+  FDrv.KnowsTag(PLCTag('MyTag', TAG_CIP_TYPE_DINT, $1234));
+  QueueWriteFragReply(0);
+
+  AssertEquals('escreveu', Ord(ioOk), Ord(FDrv.WriteNow('MyTag', [42,0,0,0])));
+  AssertBytesEqual('pelo nome', BytesOf('53 04 91 05 4D 79 54 61 67 00'),
+                   Copy(UnitCIP(FPort.WrittenFrame(2)), 0, 10));
+end;
+
+procedure TTestLGXOverAPort.AnotherTypeInTheReplyMeansAStaleID;
+var
+  v:TArrayOfDouble;
+begin
+  //o ID de um DINT trouxe um REAL: o programa foi baixado e os IDs mudaram
+  //a DINT's ID brought a REAL: the program was downloaded and the IDs changed
+  FDrv.UseInstanceIDs:=true;
+  QueueRegAndFO;
+  FDrv.KnowsTag(PLCTag('MyTag', TAG_CIP_TYPE_DINT, $1234));
+  QueueReadReply(0, TAG_CIP_TYPE_REAL, [0,0,$80,$3F]);
+
+  AssertTrue('o valor nao e entregue', FDrv.ReadNow('MyTag', 4, v)<>ioOk);
+  AssertTrue('a lista sera lida de novo', FDrv.ReloadPending);
+end;
+
+procedure TTestLGXOverAPort.APathErrorByIDMeansAStaleID;
+var
+  v:TArrayOfDouble;
+begin
+  FDrv.UseInstanceIDs:=true;
+  QueueRegAndFO;
+  FDrv.KnowsTag(PLCTag('MyTag', TAG_CIP_TYPE_DINT, $1234));
+  QueueReadReply($05, 0, []);
+
+  AssertEquals(Ord(ioObjectNotExists), Ord(FDrv.ReadNow('MyTag', 4, v)));
+  AssertTrue('a lista sera lida de novo', FDrv.ReloadPending);
+end;
+
+procedure TTestLGXOverAPort.AnErrorByNameDoesNotReloadTheList;
+var
+  v:TArrayOfDouble;
+begin
+  //pelo nome, um tag inexistente e' so' um tag inexistente
+  //by name, a missing tag is just a missing tag
+  FDrv.UseInstanceIDs:=true;
+  QueueRegAndFO;
+  QueueReadReply($05, 0, []);
+
+  AssertEquals(Ord(ioObjectNotExists), Ord(FDrv.ReadNow('MyTag', 4, v)));
+  AssertFalse('nada a recarregar', FDrv.ReloadPending);
 end;
 
 { TTestLGXBits }
