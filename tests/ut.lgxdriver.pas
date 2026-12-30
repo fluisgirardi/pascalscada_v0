@@ -69,6 +69,8 @@ type
     function ReadNow(const aTag:AnsiString; aSize:LongInt; out aValues:TArrayOfDouble):TProtocolIOResult;
     //: a conexao TCP caiu: sessao e conexao CIP esquecidas / the TCP link dropped: CIP session and connection forgotten
     procedure LoseTheLink;
+    //: o CLP tem este tag (como se a lista tivesse sido lida) / the PLC has this tag (as if the list had been read)
+    procedure KnowsTag(const aTag:TLGXTag);
     function WriteNow(const aTag:AnsiString; const aValues:array of Double):TProtocolIOResult;
   end;
 
@@ -122,6 +124,34 @@ type
     procedure ChangingTheRouteOpensANewConnection;
     procedure AnEmptyRouteGoesStraightToTheMessageRouter;
     procedure AReplyOfTheOtherServiceIsNotAConnection;
+
+    //bits / bits
+    procedure AReadOfABitReadsTheIntegerAndTakesTheBit;
+    procedure AClearBitReadsAsZero;
+    procedure ABitOfABoolArrayReadsItsDWord;
+    procedure AWriteOfABitUsesReadModifyWrite;
+    procedure ClearingABitKeepsTheOthersInTheAndMask;
+    procedure ABitOfAShortIntegerUsesAShortMask;
+    procedure ABitOfABoolArrayIsWrittenOnItsDWord;
+    procedure AReadModifyWriteErrorBecomesTheMappedResult;
+    procedure ABitOfARealIsRefusedWithoutWriting;
+    procedure ABitBeyondTheIntegerIsRefusedWithoutWriting;
+  end;
+
+  { TTestLGXBits }
+
+  //enderecos de bit e o pedido Read-Modify-Write / bit addresses and the Read-Modify-Write request
+  TTestLGXBits = class(TTestCase)
+  published
+    procedure ABitOfAnIntegerIsSplit;
+    procedure ABitOfAMemberOrElementIsSplit;
+    procedure WhatIsNotABitIsNotSplit;
+    procedure ABoolArrayElementPointsAtItsDWord;
+    procedure WhatIsNotOneIndexIsNotABoolElement;
+    procedure SettingABitOrsItIn;
+    procedure ClearingABitAndsItOut;
+    procedure TheTopBitOfALIntFitsTheMask;
+    procedure ABitOutsideTheMaskRaises;
   end;
 
   { TTestLGXRoute }
@@ -421,6 +451,11 @@ end;
 procedure TLGXProbe.LoseTheLink;
 begin
   PortDisconnected(Self);
+end;
+
+procedure TLGXProbe.KnowsTag(const aTag:TLGXTag);
+begin
+  AddKnownPLCTag(aTag);
 end;
 
 function TLGXProbe.ReadNow(const aTag:AnsiString; aSize:LongInt; out aValues:TArrayOfDouble):TProtocolIOResult;
@@ -953,6 +988,267 @@ begin
   AssertEquals('sem conexao', 0, FDrv.ConnectionSize);
 end;
 
+//---- bits --------------------------------------------------------------------
+
+//o CIP de um SendUnitData escrito (ver TheReadRequestCarriesTheServiceAndThePath)
+//the CIP of a written SendUnitData (see TheReadRequestCarriesTheServiceAndThePath)
+function UnitCIP(const aFrame:BYTES):BYTES;
+begin
+  Result:=Copy(aFrame, 46, Length(aFrame)-46);
+end;
+
+procedure TTestLGXOverAPort.AReadOfABitReadsTheIntegerAndTakesTheBit;
+var
+  v:TArrayOfDouble;
+begin
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [$20,0,0,0]); //bit 5 ligado / bit 5 on
+
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('MyTag.5', 1, v)));
+  AssertEquals('um valor', 1, Length(v));
+  AssertEquals('o bit', 1, v[0], 0);
+  //pede-se MyTag, nao MyTag.5: $52, 4 palavras de caminho, 91 05 MyTag 00, 1 elemento
+  //MyTag is asked, not MyTag.5: $52, 4 path words, 91 05 MyTag 00, 1 element
+  AssertBytesEqual('o inteiro inteiro', BytesOf('52 04 91 05 4D 79 54 61 67 00 01 00'),
+                   Copy(UnitCIP(FPort.WrittenFrame(2)), 0, 12));
+end;
+
+procedure TTestLGXOverAPort.AClearBitReadsAsZero;
+var
+  v:TArrayOfDouble;
+begin
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, [$DF,$FF,$FF,$FF]); //so' o 5 desligado / only 5 off
+
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('MyTag.5', 1, v)));
+  AssertEquals('desligado', 0, v[0], 0);
+end;
+
+function BoolArray(const aName:String; aBits:Word):TLGXTag;
+begin
+  FillChar(Result, SizeOf(Result), 0);
+  Result.name:=aName;
+  Result.aType:=$2000 or TAG_CIP_TYPE_BOOL; //uma dimensao / one dimension
+  Result.elem_size:=4;
+  Result.elem_count:=aBits;
+  Result.num_dimensions:=1;
+  Result.dimensions[0]:=aBits;
+end;
+
+procedure TTestLGXOverAPort.ABitOfABoolArrayReadsItsDWord;
+var
+  v:TArrayOfDouble;
+begin
+  QueueRegAndFO;
+  FDrv.KnowsTag(BoolArray('Flags', 64));
+  QueueReadReply(0, TAG_CIP_TYPE_DWORD, [$20,0,0,0]);
+
+  AssertEquals('leu', Ord(ioOk), Ord(FDrv.ReadNow('Flags[37]', 1, v)));
+  AssertEquals('o bit 37 e o 5 do segundo DWORD', 1, v[0], 0);
+  //Flags[32]: 91 05 Flags 00 28 20
+  AssertBytesEqual('o DWORD de 32 a 63', BytesOf('52 05 91 05 46 6C 61 67 73 00 28 20 01 00'),
+                   Copy(UnitCIP(FPort.WrittenFrame(2)), 0, 14));
+end;
+
+procedure TTestLGXOverAPort.AWriteOfABitUsesReadModifyWrite;
+begin
+  //o tipo e' descoberto com uma leitura de zero elementos, depois o $4E
+  //the type is discovered with a zero-element read, then the $4E
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, []);
+  FPort.QueueResponse(FrameSendUnit(BytesOf('CE 00 00 00')));
+
+  AssertEquals('escreveu', Ord(ioOk), Ord(FDrv.WriteNow('MyTag.5', [1])));
+  AssertEquals('reg, fo, tipo, rmw', 4, FPort.WriteCount);
+  //$4E, 4 palavras, MyTag, mascara de 4 bytes, OR so' o bit 5, AND tudo
+  //$4E, 4 words, MyTag, 4-byte mask, OR only bit 5, AND everything
+  AssertBytesEqual('o pedido', BytesOf('4E 04 91 05 4D 79 54 61 67 00 04 00 20 00 00 00 FF FF FF FF'),
+                   UnitCIP(FPort.WrittenFrame(3)));
+end;
+
+procedure TTestLGXOverAPort.ClearingABitKeepsTheOthersInTheAndMask;
+begin
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, []);
+  FPort.QueueResponse(FrameSendUnit(BytesOf('CE 00 00 00')));
+
+  AssertEquals('escreveu', Ord(ioOk), Ord(FDrv.WriteNow('MyTag.5', [0])));
+  AssertBytesEqual('OR nada, AND sem o bit 5',
+                   BytesOf('04 00 00 00 00 00 DF FF FF FF'),
+                   Copy(UnitCIP(FPort.WrittenFrame(3)), 10, 10));
+end;
+
+procedure TTestLGXOverAPort.ABitOfAShortIntegerUsesAShortMask;
+begin
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_INT, []);
+  FPort.QueueResponse(FrameSendUnit(BytesOf('CE 00 00 00')));
+
+  AssertEquals('escreveu', Ord(ioOk), Ord(FDrv.WriteNow('MyTag.15', [1])));
+  AssertBytesEqual('mascara de 2 bytes', BytesOf('02 00 00 80 FF FF'),
+                   Copy(UnitCIP(FPort.WrittenFrame(3)), 10, 6));
+end;
+
+procedure TTestLGXOverAPort.ABitOfABoolArrayIsWrittenOnItsDWord;
+begin
+  QueueRegAndFO;
+  FDrv.KnowsTag(BoolArray('Flags', 64));
+  QueueReadReply(0, TAG_CIP_TYPE_DWORD, []);
+  FPort.QueueResponse(FrameSendUnit(BytesOf('CE 00 00 00')));
+
+  AssertEquals('escreveu', Ord(ioOk), Ord(FDrv.WriteNow('Flags[37]', [1])));
+  AssertBytesEqual('Flags[32], bit 5',
+                   BytesOf('4E 05 91 05 46 6C 61 67 73 00 28 20 04 00 20 00 00 00 FF FF FF FF'),
+                   UnitCIP(FPort.WrittenFrame(3)));
+end;
+
+procedure TTestLGXOverAPort.AReadModifyWriteErrorBecomesTheMappedResult;
+begin
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, []);
+  FPort.QueueResponse(FrameSendUnit(BytesOf('CE 00 08 00'))); //servico nao suportado / not supported
+
+  AssertEquals(Ord(ioIllegalFunction), Ord(FDrv.WriteNow('MyTag.5', [1])));
+end;
+
+procedure TTestLGXOverAPort.ABitOfARealIsRefusedWithoutWriting;
+begin
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_REAL, []);
+
+  AssertEquals(Ord(ioIllegalRegAddress), Ord(FDrv.WriteNow('MyReal.3', [1])));
+  AssertEquals('reg, fo, tipo: nada escrito', 3, FPort.WriteCount);
+end;
+
+procedure TTestLGXOverAPort.ABitBeyondTheIntegerIsRefusedWithoutWriting;
+begin
+  QueueRegAndFO;
+  QueueReadReply(0, TAG_CIP_TYPE_SINT, []);
+
+  AssertEquals(Ord(ioIllegalRegAddress), Ord(FDrv.WriteNow('MySint.8', [1])));
+  AssertEquals('reg, fo, tipo: nada escrito', 3, FPort.WriteCount);
+end;
+
+{ TTestLGXBits }
+
+procedure TTestLGXBits.ABitOfAnIntegerIsSplit;
+var
+  c:String;
+  b:Integer;
+begin
+  AssertTrue(LGXSplitBitAddress('Tag.5', c, b));
+  AssertEquals('Tag', c);
+  AssertEquals(5, b);
+  AssertTrue(LGXSplitBitAddress('Tag.63', c, b));
+  AssertEquals(63, b);
+end;
+
+procedure TTestLGXBits.ABitOfAMemberOrElementIsSplit;
+var
+  c:String;
+  b:Integer;
+begin
+  AssertTrue(LGXSplitBitAddress('Motor.Status.31', c, b));
+  AssertEquals('Motor.Status', c);
+  AssertTrue(LGXSplitBitAddress('Arr[3].7', c, b));
+  AssertEquals('Arr[3]', c);
+  AssertEquals(7, b);
+  AssertTrue(LGXSplitBitAddress('Program:Main.Word.0', c, b));
+  AssertEquals('Program:Main.Word', c);
+end;
+
+procedure TTestLGXBits.WhatIsNotABitIsNotSplit;
+var
+  c:String;
+  b:Integer;
+begin
+  AssertFalse('sem ponto',       LGXSplitBitAddress('Tag', c, b));
+  AssertFalse('membro',          LGXSplitBitAddress('Tag.Member', c, b));
+  AssertFalse('acima de 63',     LGXSplitBitAddress('Tag.64', c, b));
+  AssertFalse('tres digitos',    LGXSplitBitAddress('Tag.100', c, b));
+  AssertFalse('ponto no fim',    LGXSplitBitAddress('Tag.', c, b));
+  AssertFalse('sem tag',         LGXSplitBitAddress('.5', c, b));
+  AssertFalse('dois pontos',     LGXSplitBitAddress('Tag..5', c, b));
+  AssertFalse('numero',          LGXSplitBitAddress('1.5', c, b));
+  AssertEquals('sem bit', -1, b);
+end;
+
+procedure TTestLGXBits.ABoolArrayElementPointsAtItsDWord;
+var
+  w:String;
+  b:Integer;
+begin
+  AssertTrue(LGXBoolArrayElement('Flags[37]', w, b));
+  AssertEquals('Flags[32]', w);
+  AssertEquals(5, b);
+  AssertTrue(LGXBoolArrayElement('Flags[0]', w, b));
+  AssertEquals('Flags[0]', w);
+  AssertEquals(0, b);
+  AssertTrue(LGXBoolArrayElement('Udt.Flags[31]', w, b));
+  AssertEquals('Udt.Flags[0]', w);
+  AssertEquals(31, b);
+end;
+
+procedure TTestLGXBits.WhatIsNotOneIndexIsNotABoolElement;
+var
+  w:String;
+  b:Integer;
+begin
+  AssertFalse('sem indice',   LGXBoolArrayElement('Flags', w, b));
+  AssertFalse('dois indices', LGXBoolArrayElement('Flags[1,2]', w, b));
+  AssertFalse('nao numero',   LGXBoolArrayElement('Flags[x]', w, b));
+  AssertFalse('membro depois',LGXBoolArrayElement('Arr[1].M', w, b));
+end;
+
+function RMWPacket(aSize, aBit:Integer; aValue:Boolean):BYTES;
+var
+  r:TCIPReadModifyWriteReq;
+begin
+  r:=TCIPReadModifyWriteReq.Create;
+  try
+    r.RequestPath:='Ab';
+    r.MaskSize:=aSize;
+    r.SetBit(aBit, aValue);
+    Result:=r.getPacket;
+  finally
+    r.Free;
+  end;
+end;
+
+procedure TTestLGXBits.SettingABitOrsItIn;
+begin
+  //$4E, 2 palavras, 91 02 "Ab", tamanho 1, OR $08, AND $FF
+  AssertBytesEqual('SINT bit 3', BytesOf('4E 02 91 02 41 62 01 00 08 FF'), RMWPacket(1, 3, true));
+end;
+
+procedure TTestLGXBits.ClearingABitAndsItOut;
+begin
+  AssertBytesEqual('INT bit 8', BytesOf('4E 02 91 02 41 62 02 00 00 00 FF FE'), RMWPacket(2, 8, false));
+end;
+
+procedure TTestLGXBits.TheTopBitOfALIntFitsTheMask;
+begin
+  AssertBytesEqual('LINT bit 63',
+    BytesOf('4E 02 91 02 41 62 08 00 00 00 00 00 00 00 00 80 FF FF FF FF FF FF FF FF'),
+    RMWPacket(8, 63, true));
+  AssertBytesEqual('LINT bit 63 off',
+    BytesOf('4E 02 91 02 41 62 08 00 00 00 00 00 00 00 00 00 FF FF FF FF FF FF FF 7F'),
+    RMWPacket(8, 63, false));
+end;
+
+procedure TTestLGXBits.ABitOutsideTheMaskRaises;
+var
+  raised:Boolean;
+begin
+  raised:=false;
+  try
+    RMWPacket(2, 16, true);
+  except
+    raised:=true;
+  end;
+  AssertTrue('bit 16 de um INT', raised);
+end;
+
 { TTestLGXRoute }
 
 function TTestLGXRoute.Route(const aRoute:String):BYTES;
@@ -1217,5 +1513,6 @@ initialization
   RegisterTest(TTestLGXDriver);
   RegisterTest(TTestLGXOverAPort);
   RegisterTest(TTestLGXRoute);
+  RegisterTest(TTestLGXBits);
 
 end.

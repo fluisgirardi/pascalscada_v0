@@ -349,6 +349,9 @@ type
   TCIPWriteTagReq = class;
   TCIPWriteTagRply = class;
 
+  TCIPReadModifyWriteReq = class;
+  TCIPReadModifyWriteRply = class;
+
   TCIPGetAttrListSrvReq = class;
   TCIPGetAttrListSrvRply = class;
 
@@ -883,6 +886,45 @@ type
     property ExtendedStatus:TDynWordArray read FExtendedStatus;
   end;
 
+  { TCIPReadModifyWriteReq }
+
+  {:
+  Servico Read-Modify-Write Tag ($4E) dos Logix: o CLP le o tag, faz
+  (valor OR OrMask) AND AndMask e grava, tudo de uma vez. Muda um bit de um
+  inteiro sem tocar nos outros, mesmo que o programa do CLP os mude no meio.
+  MaskSize e' o tamanho do tag em bytes (1, 2, 4 ou 8).
+
+  Logix Read-Modify-Write Tag service ($4E): the PLC reads the tag, computes
+  (value OR OrMask) AND AndMask and stores it, all at once. Changes one bit of
+  an integer without touching the others, even if the PLC program changes them
+  meanwhile. MaskSize is the tag size in bytes (1, 2, 4 or 8).
+  }
+  TCIPReadModifyWriteReq = class(TEncodeOnlyCIPPDU)
+  private
+    FAndMask: QWord;
+    FMaskSize: Word;
+    FOrMask: QWord;
+    FReqPathData: BYTES;
+    function GetReqPath: String;
+    procedure SetReqPath(AValue: String);
+  public
+    function getPacket: BYTES; override;
+    //: prepara as mascaras para ligar ou desligar um bit / sets the masks to turn one bit on or off
+    procedure SetBit(aBit:Integer; aValue:Boolean);
+  public
+    property ReqPathData:BYTES read FReqPathData write FReqPathData;
+    property RequestPath:String read GetReqPath write SetReqPath;
+    property MaskSize:Word read FMaskSize write FMaskSize;
+    property OrMask:QWord read FOrMask write FOrMask;
+    property AndMask:QWord read FAndMask write FAndMask;
+  end;
+
+  { TCIPReadModifyWriteRply }
+
+  //: resposta $CE: so' status, como a da escrita / $CE reply: status only, like the write's
+  TCIPReadModifyWriteRply = class(TCIPWriteTagRply)
+  end;
+
   //============================================================================
 
   { TLPTTagRec }
@@ -906,6 +948,12 @@ type
     LastUpdate:TDateTime;
 
     Tag:AnsiString;
+    //o que se pede ao CLP: o proprio Tag ou, num endereco de bit, o inteiro
+    //(ou o DWORD do array de BOOL) que contem o bit
+    //what is asked of the PLC: Tag itself or, on a bit address, the integer
+    //(or the BOOL array's DWORD) holding the bit
+    ReadPath:AnsiString;
+    Bit:LongInt; //-1: nao e' bit / not a bit
 
     Index,
     UpdateRate,
@@ -977,6 +1025,7 @@ type
     function  IsRoutePathStored:Boolean;
     function  PLCDataKey:String;
     procedure DropConnection;
+    function  IsBoolArray(const aName:String):Boolean;
   protected
     function  NotifyThisEvents: TNotifyThisEvents; override;
     procedure PortClosed(Sender: TObject); override;
@@ -1000,6 +1049,16 @@ type
     function  TestDone:Boolean;
     procedure BuildTagRec(aTag:AnsiString; aTagSize:Integer; out tr:TTagRec);
     function  ValidTagStr(ATagStr:String):Boolean;
+    {:
+    Endereco de bit: 'Tag.5' (bit de um inteiro) ou 'Flags[37]' (elemento de
+    um array de BOOL, que o CLP guarda em DWORDs). aReadPath e' o que se le do
+    CLP ('Tag', 'Flags[32]') e aBit o bit dentro dele; sem bit, aReadPath =
+    aPath e aBit = -1.
+    }
+    function  ResolveBitAddress(const aPath:String; out aReadPath:String; out aBit:Integer):Boolean;
+    function  WriteBit(const aReadPath:String; aBit:Integer; aValue:Boolean):TProtocolIOResult;
+    //: poe um tag na lista do CLP em cache (testes) / puts a tag in the cached PLC list (tests)
+    procedure AddKnownPLCTag(const aTag:TLGXTag);
     function  GetTagProperts(TagObj: TTag; var aTagPath: String; var aSize, aRefreshRate:Integer): Boolean;
 
     procedure DoAddTag(TagObj: TTag; TagValid: Boolean); override;
@@ -1068,7 +1127,8 @@ type
     outra estrutura (UDT), um tkStructure, e os membros dela vêm como entradas próprias
     (Tanque.nivel). Tags de programa levam o programa em Group (Program:Main). Elementos
     de array, os membros LEN/DATA de uma STRING e os tipos internos do CLP ficam de fora;
-    arrays de BOOL (empacotados em DWORDs) vêm como tkUnsupported.
+    arrays de BOOL (empacotados em DWORDs) vêm como tkUnsupported - cada elemento
+    deles se lê e escreve pelo endereço 'Flags[37]', e um bit de inteiro por 'Tag.5'.
     ioPartialOk: a navegação foi interrompida no meio.
     }
     function  ListTags(out Tags:TPLCTagInfoArray; ForceReload:Boolean = false):TProtocolIOResult; override;
@@ -1180,6 +1240,23 @@ o identificador estendido de porta (WORD). Uma rota vazia da' um caminho vazio.
          que nao e' numero de 1 a 65535, endereco com mais de 255 caracteres.)
 }
 function LGXEncodeRoutePath(const aRoute:String; out aPath:BYTES):Boolean;
+
+{:
+Separa um endereco de bit de um inteiro: 'Motor.Status.5' da' o tag
+'Motor.Status' e o bit 5. O ultimo membro tem que ser so' digitos, de 0 a 63,
+e o que vem antes tem que ser um nome de tag.
+@returns(@false se o endereco nao e' de bit.)
+}
+function LGXSplitBitAddress(const aPath:String; out aContainer:String; out aBit:Integer):Boolean;
+
+{:
+Para um elemento de array de BOOL ('Flags[37]'): os BOOLs vem empacotados em
+DWORDs, e o CLP devolve o DWORD inteiro que contem o elemento pedido.
+aWordPath e' o caminho do primeiro elemento desse DWORD ('Flags[32]') e aBit
+a posicao do elemento dentro dele (5).
+@returns(@false se o endereco nao termina num indice unico entre colchetes.)
+}
+function LGXBoolArrayElement(const aPath:String; out aWordPath:String; out aBit:Integer):Boolean;
 
 {:
 Registra a ferramenta Tag Builder dos CLPs Rockwell Compact/ControlLogix.
@@ -1496,6 +1573,62 @@ begin
   PWord               (@Result[2+extraoffset+Length(FReqPathData)])^:=IfThen(isStruct,FDataCRC,FDataType);
   PWord               (@Result[4+extraoffset+Length(FReqPathData)])^:=FReqCount;
   Move(FWriteReqData[0],Result[6+extraoffset+Length(FReqPathData)],Length(FWriteReqData));
+end;
+
+{ TCIPReadModifyWriteReq }
+
+function TCIPReadModifyWriteReq.GetReqPath: String;
+begin
+  Result:=DecodeTagPath(FReqPathData);
+end;
+
+procedure TCIPReadModifyWriteReq.SetReqPath(AValue: String);
+begin
+  FReqPathData:=EncodeTagPath(AValue);
+end;
+
+procedure TCIPReadModifyWriteReq.SetBit(aBit: Integer; aValue: Boolean);
+var
+  all:QWord;
+begin
+  if not (FMaskSize in [1,2,4,8]) then
+    raise Exception.CreateFmt('Read-Modify-Write: invalid mask size %d', [FMaskSize]);
+  if (aBit<0) or (aBit>=FMaskSize*8) then
+    raise Exception.CreateFmt('Read-Modify-Write: bit %d out of a %d byte tag', [aBit, FMaskSize]);
+
+  if FMaskSize=8 then
+    all:=High(QWord)
+  else
+    all:=(QWord(1) shl (FMaskSize*8))-1;
+
+  if aValue then begin
+    FOrMask :=QWord(1) shl aBit;
+    FAndMask:=all;
+  end else begin
+    FOrMask :=0;
+    FAndMask:=all and (not (QWord(1) shl aBit));
+  end;
+end;
+
+function TCIPReadModifyWriteReq.getPacket: BYTES;
+var
+  p, c: Integer;
+begin
+  //$4E, caminho, tamanho da mascara (UINT), mascara OR, mascara AND
+  //$4E, path, mask size (UINT), OR mask, AND mask
+  SetLength(Result, 2+Length(FReqPathData)+2+2*FMaskSize);
+  Result[0]:=$4E;
+  Result[1]:=Length(FReqPathData) div 2;
+  if Length(FReqPathData)>0 then
+    Move(FReqPathData[0],Result[2],Length(FReqPathData));
+  p:=2+Length(FReqPathData);
+  PWord(@Result[p])^:=FMaskSize;
+  inc(p,2);
+  for c:=0 to FMaskSize-1 do
+    Result[p+c]:=(FOrMask shr (8*c)) and $FF;
+  inc(p,FMaskSize);
+  for c:=0 to FMaskSize-1 do
+    Result[p+c]:=(FAndMask shr (8*c)) and $FF;
 end;
 
 { Tudt_entry }
@@ -2576,6 +2709,7 @@ begin
     $8a: Result:= TCIPMultiTagReadRply.CreateFromBytes  (abytes, newOffset, offset);
     $cc: Result:= TCIPReadTagRply.CreateFromBytes       (abytes, newOffset, offset);
     $cd: Result:= TCIPWriteTagRply.CreateFromBytes      (abytes, newOffset, offset);
+    $ce: Result:= TCIPReadModifyWriteRply.CreateFromBytes(abytes, newOffset, offset);
     $d2: Result:= TCIPReadTagFragRply.CreateFromBytes   (abytes, newOffset, offset);
     $d3: Result:= TCIPWriteTagFragRply.CreateFromBytes  (abytes, newOffset, offset);
     $d4,
@@ -3261,6 +3395,8 @@ type
 var
   FLGXGlobalMutex:TCriticalSection;
   FPLCData:TPLCDataMap;
+  finIdx, finU, finF:Integer;
+  finData:PLGXPLCResources;
   LGXTagBuilderEditor:TOpenTagEditor = nil;
 
 { TLGXDriver }
@@ -3390,6 +3526,125 @@ procedure TLGXDriver.DropConnection;
 begin
   InterlockedExchange(FConnectionID, 0);
   FConnectionSize:=0;
+end;
+
+procedure TLGXDriver.AddKnownPLCTag(const aTag: TLGXTag);
+var
+  idx: Integer;
+  plcData: PLGXPLCResources;
+  key: String;
+begin
+  if not Assigned(PCommPort) then exit;
+  key:=PLCDataKey;
+  FLGXGlobalMutex.Enter;
+  try
+    if FPLCData.Find(key,idx) then
+      plcData:=FPLCData.Data[idx]
+    else begin
+      new(plcData);
+      plcData^.Mutex:=TCriticalSection.Create;
+      plcData^.FullyLoaded:=false;
+      plcData^.TagList:=TLGXTagMap.Create;
+      plcData^.TagList.Sorted:=true;
+      plcData^.UDTList:=TUDTList.Create;
+      plcData^.UDTList.Sorted:=true;
+      FPLCData.Add(key,plcData);
+    end;
+  finally
+    FLGXGlobalMutex.Leave;
+  end;
+
+  plcData^.Mutex.Enter;
+  try
+    if plcData^.TagList.Find(LowerCase(aTag.name), idx) then
+      plcData^.TagList.Data[idx]:=aTag
+    else
+      plcData^.TagList.Add(LowerCase(aTag.name), aTag);
+  finally
+    plcData^.Mutex.Leave;
+  end;
+end;
+
+function TLGXDriver.IsBoolArray(const aName: String): Boolean;
+var
+  idx: Integer;
+  plcData: PLGXPLCResources = nil;
+begin
+  Result:=false;
+  if not Assigned(PCommPort) then exit;
+  FLGXGlobalMutex.Enter;
+  try
+    if FPLCData.Find(PLCDataKey,idx) then
+      plcData:=FPLCData.Data[idx];
+  finally
+    FLGXGlobalMutex.Leave;
+  end;
+  if not Assigned(plcData) then exit;
+
+  plcData^.Mutex.Enter;
+  try
+    if plcData^.TagList.Find(LowerCase(aName), idx) then
+      Result:=((plcData^.TagList.Data[idx].aType and TYPE_IS_STRUCT)=0) and
+              ((plcData^.TagList.Data[idx].aType and $FF)=TAG_CIP_TYPE_BOOL) and
+              (plcData^.TagList.Data[idx].num_dimensions>0);
+  finally
+    plcData^.Mutex.Leave;
+  end;
+end;
+
+function TLGXDriver.ResolveBitAddress(const aPath: String; out
+  aReadPath: String; out aBit: Integer): Boolean;
+var
+  wordPath: String;
+begin
+  Result:=LGXSplitBitAddress(aPath, aReadPath, aBit);
+  if Result then exit;
+
+  //Flags[37] so' e' bit se Flags e' um array de BOOL do CLP
+  //Flags[37] is only a bit if Flags is a BOOL array of the PLC
+  if LGXBoolArrayElement(aPath, wordPath, aBit) and
+     IsBoolArray(Copy(aPath, 1, LastDelimiter('[', aPath)-1)) then begin
+    aReadPath:=wordPath;
+    exit(true);
+  end;
+
+  aReadPath:=aPath;
+  aBit:=-1;
+end;
+
+//o tamanho em bytes de um tipo que tem bits enderecaveis (inteiros e as
+//cadeias de bits BYTE/WORD/DWORD/LWORD); 0 para os outros (REAL, BOOL, UDT)
+//the size in bytes of a type with addressable bits (integers and the bit
+//strings BYTE/WORD/DWORD/LWORD); 0 for the others (REAL, BOOL, UDT)
+function LGXBitContainerSize(aCIPType:Word):Integer;
+begin
+  if (aCIPType and TYPE_IS_STRUCT)<>0 then exit(0);
+  case aCIPType and $FF of
+    $C2, $C6, $D1: Result:=1; //SINT, USINT, BYTE
+    $C3, $C7, $D2: Result:=2; //INT, UINT, WORD
+    $C4, $C8, $D3: Result:=4; //DINT, UDINT, DWORD
+    $C5, $C9, $D4: Result:=8; //LINT, ULINT, LWORD
+  else
+    Result:=0;
+  end;
+end;
+
+//o valor de um bit no formato dos valores do tag: o bit no primeiro byte, o
+//resto zerado; nil se o bit nao cabe no que o CLP mandou
+//a bit's value in the tag values' format: the bit in the first byte, the rest
+//zeroed; nil if the bit does not fit in what the PLC sent
+function LGXBitValues(const aData:BYTES; aBit, aSize:Integer):TArrayOfDouble;
+var
+  c: Integer;
+begin
+  Result:=nil;
+  if (aBit<0) or ((aBit div 8)>High(aData)) then exit;
+  if aSize<1 then aSize:=1;
+  SetLength(Result, aSize);
+  for c:=0 to aSize-1 do
+    Result[c]:=0;
+  if (aData[aBit div 8] and (1 shl (aBit mod 8)))<>0 then
+    Result[0]:=1;
 end;
 
 function TLGXDriver.SizeOfTag(aTag: TTag; isWrite: Boolean;
@@ -4365,7 +4620,8 @@ end;
 
 function TLGXDriver.ValidTagStr(ATagStr: String): Boolean;
 var
-  c, Regra, arrayAccess: Integer;
+  c, Regra, arrayAccess, bitNo: Integer;
+  container: String;
   aux: Boolean;
   aChar: Char;
 begin
@@ -4383,6 +4639,10 @@ begin
   //dados[1].campo[1]
   //dados[1,2].campo[1]
   //dados[1,2,3].campo[1]
+  //dados.5 (bit 5 de um inteiro / bit 5 of an integer)
+
+  if LGXSplitBitAddress(ATagStr, container, bitNo) then
+    exit(ValidTagStr(container));
 
   Result:=true;
   Regra:=0;
@@ -4691,6 +4951,7 @@ var
     info:TScanInfoItem;
   begin
     info.Tag          := aTag;
+    ResolveBitAddress(aTag, info.ReadPath, info.Bit);
     info.Index        := index;
     info.LastUpdate   := LastUpdate;
     info.UpdateRate   := UpdateRate;
@@ -4748,11 +5009,14 @@ var
         if Assigned(plcData) then begin
           plcData^.Mutex.Enter;
           try
-            if plcData^.TagList.Find(EntireTagList.Items[r].Tag.ToLower, idx) then begin
+            if plcData^.TagList.Find(EntireTagList.Items[r].ReadPath.ToLower, idx) then begin
               s:=EntireTagList.Items[r].Size;
               es:=plcData^.TagList.Data[idx].elem_size;
-              tn:=EntireTagList.Items[r].Tag.ToLower;
-              ReqCount:=(EntireTagList.Items[r].Size div plcData^.TagList.Data[idx].elem_size)+ifthen((EntireTagList.Items[r].Size mod plcData^.TagList.Data[idx].elem_size)<>0,1);
+              tn:=EntireTagList.Items[r].ReadPath.ToLower;
+              if EntireTagList.Items[r].Bit>=0 then
+                ReqCount:=1 //o inteiro que contem o bit / the integer holding the bit
+              else
+                ReqCount:=(EntireTagList.Items[r].Size div plcData^.TagList.Data[idx].elem_size)+ifthen((EntireTagList.Items[r].Size mod plcData^.TagList.Data[idx].elem_size)<>0,1);
               delta:=2+6+ReqCount*plcData^.TagList.Data[idx].elem_size;
               if ((incomingCIPSize+delta)<FMaxPDUSize) then begin
                 //toDO check if it supports req by ID
@@ -4761,7 +5025,7 @@ var
                   addIdx:=multi.AddItem(reqByID,ReqCount);
                   addStrIdx:=multiList.Add('Instance ID: '+plcData^.TagList.Data[idx].instance_id.ToHexString+', count='+ReqCount.ToString);
                 end else begin
-                  addIdx:=multi.AddItem(EntireTagList.Items[r].Tag,ReqCount);
+                  addIdx:=multi.AddItem(EntireTagList.Items[r].ReadPath,ReqCount);
                   addStrIdx:=multiList.Add(EntireTagList.Items[r].Tag+', count='+ReqCount.ToString);
                 end;
 
@@ -4817,12 +5081,20 @@ var
               case pkgaux.Reply[r].Status of
                 0: begin
                   auxdata:=pkgaux.Reply[r].Data;
-                  SetLength(auxdataReal,Length(auxdata));
-                  for i2:=0 to High(auxdata) do
-                    if (pkgaux.Reply[r].IsStructure=false) and ((pkgaux.Reply[r].DataType and $FF)=TAG_CIP_TYPE_BOOL) then
-                      auxdataReal[i2]:=ifthen(auxdata[i2]=0,0,1)
-                    else
-                      auxdataReal[i2]:=auxdata[i2];
+                  if EntireTagList.Items[r].Bit>=0 then begin
+                    auxdataReal:=LGXBitValues(auxdata, EntireTagList.Items[r].Bit, EntireTagList.Items[r].Size);
+                    if auxdataReal=nil then begin
+                      FTagList.Data[EntireTagList.Items[r].Index]^.mm.SetFault(0,EntireTagList.Items[r].Size,1,ioIllegalRegAddress,true);
+                      continue;
+                    end;
+                  end else begin
+                    SetLength(auxdataReal,Length(auxdata));
+                    for i2:=0 to High(auxdata) do
+                      if (pkgaux.Reply[r].IsStructure=false) and ((pkgaux.Reply[r].DataType and $FF)=TAG_CIP_TYPE_BOOL) then
+                        auxdataReal[i2]:=ifthen(auxdata[i2]=0,0,1)
+                      else
+                        auxdataReal[i2]:=auxdata[i2];
+                  end;
 
                   if Length(auxdataReal)<EntireTagList.Items[r].Size then
                     FTagList.Data[EntireTagList.Items[r].Index]^.mm.SetValues(0,Length(auxdataReal),1,auxdataReal,ioPartialOk)
@@ -4861,9 +5133,9 @@ var
         NeedSleep:=0;
         repeat
           single:=TCIPReadTagFragReq.Create;
-          single.RequestPath:=EntireTagList.Items[ItemReq].Tag;
+          single.RequestPath:=EntireTagList.Items[ItemReq].ReadPath;
           single.ReqOffset:=ReqOffset;
-          if fUnknownTag then
+          if fUnknownTag or (EntireTagList.Items[ItemReq].Bit>=0) then
             single.ReqCount := 1
           else
             single.ReqCount:=ReqCount;
@@ -4890,6 +5162,17 @@ var
 
                   if pkgaux2.Status=0 then begin
 
+                    if EntireTagList.Items[ItemReq].Bit>=0 then begin
+                      SetLength(auxdata, Length(auxdataReal));
+                      for i2:=0 to High(auxdataReal) do
+                        auxdata[i2]:=Trunc(auxdataReal[i2]);
+                      auxdataReal:=LGXBitValues(auxdata, EntireTagList.Items[ItemReq].Bit, EntireTagList.Items[ItemReq].Size);
+                      if auxdataReal=nil then
+                        FTagList.Data[EntireTagList.Items[ItemReq].Index]^.mm.SetFault(0,EntireTagList.Items[ItemReq].Size,1,ioIllegalRegAddress,true)
+                      else
+                        FTagList.Data[EntireTagList.Items[ItemReq].Index]^.mm.SetValues(0,EntireTagList.Items[ItemReq].Size,1,auxdataReal,ioOk);
+                    end else begin
+
                     if Length(auxdataReal)<>EntireTagList.Items[r].Size then begin
                       writeln('FIX-ME: tag size mismatch',{$i %FILE%},':',{$i %LINE%});
                     end;
@@ -4901,14 +5184,16 @@ var
                       FTagList.Data[EntireTagList.Items[r].Index]^.mm.SetValues(0,EntireTagList.Items[r].Size,1,auxdataReal,ioOk);
                     end;
 
+                    end;
+
                     if fUnknownTag and Assigned(plcdata) then begin
                       plcdata^.Mutex.Enter;
                       try
-                        if plcdata^.TagList.Find(EntireTagList.Items[ItemReq].Tag, idx3) then
+                        if plcdata^.TagList.Find(EntireTagList.Items[ItemReq].ReadPath.ToLower, idx3) then
                           writeln('FIX-ME: If you can find me, why we are here? ',{$i %FILE%},':',{$i %LINE%})
                         else begin
                           FillByte(tr2,SizeOf(tr2), 0);
-                          tr2.name:=EntireTagList.Items[ItemReq].Tag;
+                          tr2.name:=EntireTagList.Items[ItemReq].ReadPath;
                           tr2.elem_count:=1;
                           tr2.elem_size:=ReqOffset;
                           tr2.instance_id:=-1;
@@ -4999,6 +5284,113 @@ begin
     NeedSleep:=1;
 end;
 
+function TLGXDriver.WriteBit(const aReadPath: String; aBit: Integer;
+  aValue: Boolean): TProtocolIOResult;
+var
+  idx, maskSize: Integer;
+  plcData: PLGXPLCResources = nil;
+  rreq: TCIPReadTagFragReq;
+  rmw: TCIPReadModifyWriteReq;
+  auxrply: TPDU;
+  pdu: TCIPPDU;
+  st: Byte;
+begin
+  maskSize:=0;
+
+  FLGXGlobalMutex.Enter;
+  try
+    if FPLCData.Find(PLCDataKey,idx) then
+      plcData:=FPLCData.data[idx];
+  finally
+    FLGXGlobalMutex.Leave;
+  end;
+
+  //o tamanho do inteiro: da lista do CLP ou, se ele e' desconhecido, de uma
+  //leitura de zero elementos, que traz so' o tipo
+  //the integer's size: from the PLC list or, when it is unknown, from a
+  //zero-element read, which brings only the type
+  if Assigned(plcData) then begin
+    plcData^.Mutex.Enter;
+    try
+      if plcData^.TagList.Find(aReadPath.ToLower,idx) then
+        maskSize:=LGXBitContainerSize(plcData^.TagList.Data[idx].aType);
+    finally
+      plcData^.Mutex.Leave;
+    end;
+  end;
+
+  if maskSize<=0 then begin
+    rreq:=TCIPReadTagFragReq.Create;
+    rreq.RequestPath:=aReadPath;
+    rreq.ReqCount:=0;
+    rreq.ReqOffset:=0;
+    pdu:=rreq;
+    auxrply:=SendConnectedDataItem(pdu);
+    try
+      if (auxrply is TEIPSendUnitDataPDU) and
+         (TEIPSendUnitDataPDU(auxrply).FLength>0) and
+         Assigned(TEIPSendUnitDataPDU(auxrply).SendUnitDataCmdData) and
+         (TEIPSendUnitDataPDU(auxrply).SendUnitDataCmdData.EncapsuledCPF.CPFItemCount=2) and
+         (TEIPSendUnitDataPDU(auxrply).SendUnitDataCmdData.EncapsuledCPF.CPFItem[1] is TCPFConnectedDataItem) and
+         (TCPFConnectedDataItem(TEIPSendUnitDataPDU(auxrply).SendUnitDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket is TCIPReadTagFragRply)
+      then begin
+        with TCIPReadTagFragRply(TCPFConnectedDataItem(TEIPSendUnitDataPDU(auxrply).SendUnitDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket) do begin
+          if not (Status in [0,6]) then
+            exit(ioIllegalRegAddress);
+          if IsStructure then
+            exit(ioIllegalRegAddress);
+          maskSize:=LGXBitContainerSize(DataType);
+          if maskSize=0 then
+            exit(ioIllegalRegAddress);
+        end;
+      end else
+        exit(ioCommError);
+    finally
+      if Assigned(pdu) then pdu.Free;
+      if Assigned(auxrply) then auxrply.Free;
+    end;
+  end;
+
+  //so' inteiros (e o DWORD de um array de BOOL) tem bits enderecaveis
+  //only integers (and a BOOL array's DWORD) have addressable bits
+  if not (maskSize in [1,2,4,8]) then exit(ioIllegalRegAddress);
+  if aBit>=maskSize*8 then exit(ioIllegalRegAddress);
+
+  rmw:=TCIPReadModifyWriteReq.Create;
+  rmw.RequestPath:=aReadPath;
+  rmw.MaskSize:=maskSize;
+  rmw.SetBit(aBit, aValue);
+  pdu:=rmw;
+  auxrply:=SendConnectedDataItem(pdu);
+  try
+    if (auxrply is TEIPSendUnitDataPDU) and
+       (TEIPSendUnitDataPDU(auxrply).FLength>0) and
+       Assigned(TEIPSendUnitDataPDU(auxrply).SendUnitDataCmdData) and
+       (TEIPSendUnitDataPDU(auxrply).SendUnitDataCmdData.EncapsuledCPF.CPFItemCount=2) and
+       (TEIPSendUnitDataPDU(auxrply).SendUnitDataCmdData.EncapsuledCPF.CPFItem[1] is TCPFConnectedDataItem) and
+       (TCPFConnectedDataItem(TEIPSendUnitDataPDU(auxrply).SendUnitDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket is TCIPReadModifyWriteRply)
+    then
+      st:=TCIPReadModifyWriteRply(TCPFConnectedDataItem(TEIPSendUnitDataPDU(auxrply).SendUnitDataCmdData.EncapsuledCPF.CPFItem[1]).EncapsuledPacket).Status
+    else
+      st:=254;
+  finally
+    if Assigned(pdu) then pdu.Free;
+    if Assigned(auxrply) then auxrply.Free;
+  end;
+
+  case st of
+    $00: Result:=ioOk;
+    $04: Result:=ioIllegalRegAddress;
+    $05: Result:=ioObjectNotExists;
+    $08: Result:=ioIllegalFunction; //sem Read-Modify-Write / no Read-Modify-Write
+    $0F: Result:=ioIllegalRequest;  //privilegio / privilege
+    $13: Result:=ioIllegalRequest;
+    $26: Result:=ioIllegalRegAddress;
+    $fe: Result:=ioCommError;
+    else Result:=ioUnknownError;
+  end;
+end;
+
 function TLGXDriver.DoRead(const tagrec: TTagRec; out Values: TArrayOfDouble;
   Sync: Boolean): TProtocolIOResult;
 var
@@ -5011,6 +5403,9 @@ var
   RplyDT: Word;
   RplyIsStruct:Boolean;
   plcData: PLGXPLCResources = nil;
+  readPath: String;
+  bitNo: Integer;
+  bitValues: TArrayOfDouble;
 begin
   if (InterlockedExchange(FTerminating,FTerminating)<>0) or (csDestroying in ComponentState) or TestDone then begin
     InterlockedExchange(FTerminating, 1);
@@ -5019,6 +5414,9 @@ begin
 
   lastOffset:=0;
   esize:=-1;
+  //num endereco de bit le-se o inteiro que o contem
+  //on a bit address the integer holding it is read
+  ResolveBitAddress(tagrec.Path, readPath, bitNo);
 
   try
     FLGXGlobalMutex.Enter;
@@ -5031,7 +5429,7 @@ begin
   if Assigned(plcData) then begin
     plcData^.Mutex.Enter;
     try
-      if  plcData^.TagList.Find(tagrec.Path.ToLower,idx) then
+      if  plcData^.TagList.Find(readPath.ToLower,idx) then
         esize:=plcData^.TagList.Data[idx].elem_size
     finally
       plcData^.Mutex.Leave;
@@ -5047,10 +5445,10 @@ begin
   repeat
     repeat
       req:=TCIPReadTagFragReq.Create;
-      req.RequestPath:=tagrec.Path;
+      req.RequestPath:=readPath;
       req.ReqOffset:=lastOffset;
 
-      if esize>0 then
+      if (esize>0) and (bitNo<0) then
         aux1:=tagrec.Size div esize
       else
         aux1:=1;
@@ -5100,6 +5498,18 @@ begin
       end;
     until RplySt<>6;
   until (Length(buff)>=tagrec.Size) or (RplySt=0) or (RplySt<>6);
+
+  if (RplySt=0) and (bitNo>=0) then begin
+    bitValues:=LGXBitValues(buff, bitNo, tagrec.Size);
+    if bitValues=nil then
+      RplySt:=$ff
+    else begin
+      Values:=bitValues;
+      if FTagList.Find(tagrec.Path.ToLower,idx) then
+        FTagList.Data[idx]^.mm.SetValues(0,Length(Values),1,values,ioOk);
+      exit(ioOk);
+    end;
+  end;
 
   if RplySt=0 then begin
     SetLength(Values,Length(buff));
@@ -5157,6 +5567,9 @@ var
   boolreply: TCIPWriteTagRply;
   plcData: PLGXPLCResources = nil;
   fUnknownTag: Boolean;
+  bitPath: String;
+  bitNo: Integer;
+  bitValues: TArrayOfDouble;
 begin
   if (InterlockedExchange(FTerminating,FTerminating)<>0) or (csDestroying in ComponentState) or TestDone then begin
     InterlockedExchange(FTerminating, 1);
@@ -5164,6 +5577,19 @@ begin
   end;
 
   if Length(Values)<1 then exit(ioIllegalValue);
+
+  //um bit: Read-Modify-Write no inteiro que o contem, sem tocar nos outros bits
+  //a bit: Read-Modify-Write on the integer holding it, without touching the other bits
+  if ResolveBitAddress(tagrec.Path, bitPath, bitNo) then begin
+    Result:=WriteBit(bitPath, bitNo, Values[0]<>0);
+    if (Result=ioOk) and FTagList.Find(tagrec.Path.ToLower,idx) then begin
+      SetLength(bitValues, Max(tagrec.Size,1));
+      for i:=0 to High(bitValues) do bitValues[i]:=0;
+      bitValues[0]:=ifthen(Values[0]<>0,1,0);
+      FTagList.Data[idx]^.mm.SetValues(0,Length(bitValues),1,bitValues,ioOk);
+    end;
+    exit;
+  end;
 
   try
     FLGXGlobalMutex.Enter;
@@ -5514,6 +5940,52 @@ begin
   Result:=true;
 end;
 
+function LGXSplitBitAddress(const aPath: String; out aContainer: String; out
+  aBit: Integer): Boolean;
+var
+  p, c: Integer;
+  digits: String;
+begin
+  Result:=false;
+  aContainer:='';
+  aBit:=-1;
+  p:=LastDelimiter('.', aPath);
+  if (p<=1) or (p=Length(aPath)) then exit;
+  digits:=Copy(aPath, p+1, MaxInt);
+  if Length(digits)>2 then exit;
+  for c:=1 to Length(digits) do
+    if not (digits[c] in ['0'..'9']) then exit;
+  c:=StrToInt(digits);
+  if c>63 then exit;
+  //o que vem antes do ponto nao pode ser outro numero (1.5 nao e' tag)
+  //what comes before the dot cannot be another number (1.5 is not a tag)
+  if not (aPath[1] in ['a'..'z','A'..'Z','_']) then exit;
+  if aPath[p-1]='.' then exit;
+  aContainer:=Copy(aPath, 1, p-1);
+  aBit:=c;
+  Result:=true;
+end;
+
+function LGXBoolArrayElement(const aPath: String; out aWordPath: String; out
+  aBit: Integer): Boolean;
+var
+  ob, idx: Integer;
+  inner: String;
+begin
+  Result:=false;
+  aWordPath:='';
+  aBit:=-1;
+  if (Length(aPath)<4) or (aPath[Length(aPath)]<>']') then exit;
+  ob:=LastDelimiter('[', aPath);
+  if ob<=1 then exit;
+  inner:=Copy(aPath, ob+1, Length(aPath)-ob-1);
+  if (inner='') or (Pos(',', inner)>0) then exit;
+  if not TryStrToInt(inner, idx) or (idx<0) then exit;
+  aWordPath:=Copy(aPath, 1, ob)+IntToStr(idx-(idx mod 32))+']';
+  aBit:=idx mod 32;
+  Result:=true;
+end;
+
 function LGXTagListToTagInfos(const aTagList:TLGXTagInfoArray):TPLCTagInfoArray;
 var
   c, k, dataIdx, lenIdx, count, parentIdx:LongInt;
@@ -5615,7 +6087,8 @@ begin
       else begin
         info.TagType:=aTagType;
         if (aTagList[c].num_dimensions>0) and (aTagList[c].elem_count>1) then begin
-          //BOOL arrays are packed into DWORDs and the driver does not unpack the bits
+          //BOOL arrays are packed into DWORDs: listed as unsupported, each element
+          //is addressed on its own ('Flags[37]')
           if (aTagList[c].aType and $FF)=TAG_CIP_TYPE_BOOL then begin
             info.Kind:=tkUnsupported;
             info.TagType:=pttDefault;
@@ -5654,8 +6127,20 @@ finalization
 
   FLGXGlobalMutex.Enter;
   try
-    { TODO : liberar o conteudo do mapa - os recursos de cada CLP (UDTs e
-      listas de tags) continuam por liberar; aqui se libera o mapa em si. }
+    //os recursos de cada CLP: listas de tags e UDTs, a secao critica, o registro
+    //each PLC's resources: tag and UDT lists, the critical section, the record
+    for finIdx:=FPLCData.Count-1 downto 0 do begin
+      finData:=FPLCData.Data[finIdx];
+      for finU:=finData^.UDTList.Count-1 downto 0 do begin
+        for finF:=finData^.UDTList.Data[finU]^.fields.Count-1 downto 0 do
+          Dispose(finData^.UDTList.Data[finU]^.fields[finF]);
+        Dispose(finData^.UDTList.Data[finU]);
+      end;
+      finData^.UDTList.Free;
+      finData^.TagList.Free;
+      finData^.Mutex.Free;
+      Dispose(finData);
+    end;
     FreeAndNil(FPLCData);
   finally
     FLGXGlobalMutex.Leave;
