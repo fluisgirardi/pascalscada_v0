@@ -133,6 +133,8 @@ type
     procedure ClearingABitKeepsTheOthersInTheAndMask;
     procedure ABitOfAShortIntegerUsesAShortMask;
     procedure ABitOfABoolArrayIsWrittenOnItsDWord;
+    procedure AWriteOfABoolElementLoadsTheTagListFirst;
+    procedure AWriteOfAnElementOfAKnownTagDoesNotLoadTheList;
     procedure AReadModifyWriteErrorBecomesTheMappedResult;
     procedure ABitOfARealIsRefusedWithoutWriting;
     procedure ABitBeyondTheIntegerIsRefusedWithoutWriting;
@@ -555,6 +557,11 @@ end;
 
 procedure TTestLGXOverAPort.TearDown;
 begin
+  //o cache da lista do CLP e' global por porta, e as portas de mentira repetem
+  //o id: sem isto um tag conhecido num teste vazaria para o seguinte
+  //the PLC list cache is global per port, and the fake ports repeat their id:
+  //without this a tag known in one test would leak into the next
+  if Assigned(FDrv) then FDrv.ClearTagListCache;
   FreeAndNil(FDrv);
   FreeAndNil(FPort);
 end;
@@ -1100,6 +1107,50 @@ begin
   AssertBytesEqual('Flags[32], bit 5',
                    BytesOf('4E 05 91 05 46 6C 61 67 73 00 28 20 04 00 20 00 00 00 FF FF FF FF'),
                    UnitCIP(FPort.WrittenFrame(3)));
+end;
+
+procedure TTestLGXOverAPort.AWriteOfABoolElementLoadsTheTagListFirst;
+begin
+  //nada em cache: antes de decidir, o driver le a lista do CLP ($55), que diz
+  //que Flags e' BOOL[64]; so' entao escreve com Read-Modify-Write
+  //nothing cached: before deciding, the driver reads the PLC list ($55), which
+  //says Flags is BOOL[64]; only then it writes with Read-Modify-Write
+  QueueRegAndFO;
+  //D5, status 0 | instancia 1 | tipo $20C1 | tamanho 4 | dimensoes 64,0,0 | "Flags"
+  //D5, status 0 | instance 1 | type $20C1 | size 4 | dimensions 64,0,0 | "Flags"
+  FPort.QueueResponse(FrameSendUnit(BytesOf(
+    'D5 00 00 00  01 00 00 00  C1 20  04 00  40 00 00 00 00 00 00 00 00 00 00 00  05 00 46 6C 61 67 73')));
+  QueueReadReply(0, TAG_CIP_TYPE_DWORD, []);
+  FPort.QueueResponse(FrameSendUnit(BytesOf('CE 00 00 00')));
+
+  AssertEquals('escreveu', Ord(ioOk), Ord(FDrv.WriteNow('Flags[37]', [1])));
+  AssertEquals('a lista foi lida', $55, UnitCIP(FPort.WrittenFrame(2))[0]);
+  AssertBytesEqual('Flags[32], bit 5',
+                   BytesOf('4E 05 91 05 46 6C 61 67 73 00 28 20 04 00 20 00 00 00 FF FF FF FF'),
+                   UnitCIP(FPort.LastWrittenFrame));
+  AssertEquals('tudo consumido', 0, FPort.PendingResponses);
+end;
+
+procedure TTestLGXOverAPort.AWriteOfAnElementOfAKnownTagDoesNotLoadTheList;
+var
+  t:TLGXTag;
+begin
+  //Valores ja' e' conhecido (DINT[10]): nao e' array de BOOL e nao ha' o que carregar
+  //Valores is already known (DINT[10]): not a BOOL array, nothing to load
+  FillChar(t, SizeOf(t), 0);
+  t.name:='Valores';
+  t.aType:=$2000 or TAG_CIP_TYPE_DINT;
+  t.elem_size:=4;
+  t.elem_count:=10;
+  t.num_dimensions:=1;
+  QueueRegAndFO;
+  FDrv.KnowsTag(t);
+  QueueReadReply(0, TAG_CIP_TYPE_DINT, []);
+  QueueWriteFragReply(0);
+
+  AssertEquals('escreveu', Ord(ioOk), Ord(FDrv.WriteNow('Valores[3]', [7,0,0,0])));
+  AssertEquals('reg, fo, tipo, escrita: nenhuma lista', 4, FPort.WriteCount);
+  AssertEquals('escrita comum', $53, UnitCIP(FPort.LastWrittenFrame)[0]);
 end;
 
 procedure TTestLGXOverAPort.AReadModifyWriteErrorBecomesTheMappedResult;

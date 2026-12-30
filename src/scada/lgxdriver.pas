@@ -1025,6 +1025,7 @@ type
     function  IsRoutePathStored:Boolean;
     function  PLCDataKey:String;
     procedure DropConnection;
+    function  FindPLCTag(const aName:String; out aTag:TLGXTag):Boolean;
     function  IsBoolArray(const aName:String):Boolean;
   protected
     function  NotifyThisEvents: TNotifyThisEvents; override;
@@ -1054,8 +1055,13 @@ type
     um array de BOOL, que o CLP guarda em DWORDs). aReadPath e' o que se le do
     CLP ('Tag', 'Flags[32]') e aBit o bit dentro dele; sem bit, aReadPath =
     aPath e aBit = -1.
+
+    aLoadList: se o endereco tem a forma 'Nome[n]' e Nome ainda nao esta na
+    lista do CLP em cache, carrega a lista antes de decidir (sem ela nao da'
+    para saber se Nome e' um array de BOOL).
     }
-    function  ResolveBitAddress(const aPath:String; out aReadPath:String; out aBit:Integer):Boolean;
+    function  ResolveBitAddress(const aPath:String; out aReadPath:String; out aBit:Integer;
+                                aLoadList:Boolean = false):Boolean;
     function  WriteBit(const aReadPath:String; aBit:Integer; aValue:Boolean):TProtocolIOResult;
     //: poe um tag na lista do CLP em cache (testes) / puts a tag in the cached PLC list (tests)
     procedure AddKnownPLCTag(const aTag:TLGXTag);
@@ -3565,12 +3571,13 @@ begin
   end;
 end;
 
-function TLGXDriver.IsBoolArray(const aName: String): Boolean;
+function TLGXDriver.FindPLCTag(const aName: String; out aTag: TLGXTag): Boolean;
 var
   idx: Integer;
   plcData: PLGXPLCResources = nil;
 begin
   Result:=false;
+  FillChar(aTag, SizeOf(aTag), 0);
   if not Assigned(PCommPort) then exit;
   FLGXGlobalMutex.Enter;
   try
@@ -3583,29 +3590,47 @@ begin
 
   plcData^.Mutex.Enter;
   try
-    if plcData^.TagList.Find(LowerCase(aName), idx) then
-      Result:=((plcData^.TagList.Data[idx].aType and TYPE_IS_STRUCT)=0) and
-              ((plcData^.TagList.Data[idx].aType and $FF)=TAG_CIP_TYPE_BOOL) and
-              (plcData^.TagList.Data[idx].num_dimensions>0);
+    Result:=plcData^.TagList.Find(LowerCase(aName), idx);
+    if Result then
+      aTag:=plcData^.TagList.Data[idx];
   finally
     plcData^.Mutex.Leave;
   end;
 end;
 
-function TLGXDriver.ResolveBitAddress(const aPath: String; out
-  aReadPath: String; out aBit: Integer): Boolean;
+function TLGXDriver.IsBoolArray(const aName: String): Boolean;
 var
-  wordPath: String;
+  t: TLGXTag;
+begin
+  Result:=FindPLCTag(aName, t) and
+          ((t.aType and TYPE_IS_STRUCT)=0) and
+          ((t.aType and $FF)=TAG_CIP_TYPE_BOOL) and
+          (t.num_dimensions>0);
+end;
+
+function TLGXDriver.ResolveBitAddress(const aPath: String; out
+  aReadPath: String; out aBit: Integer; aLoadList: Boolean): Boolean;
+var
+  wordPath, baseName: String;
+  t: TLGXTag;
 begin
   Result:=LGXSplitBitAddress(aPath, aReadPath, aBit);
   if Result then exit;
 
   //Flags[37] so' e' bit se Flags e' um array de BOOL do CLP
   //Flags[37] is only a bit if Flags is a BOOL array of the PLC
-  if LGXBoolArrayElement(aPath, wordPath, aBit) and
-     IsBoolArray(Copy(aPath, 1, LastDelimiter('[', aPath)-1)) then begin
-    aReadPath:=wordPath;
-    exit(true);
+  if LGXBoolArrayElement(aPath, wordPath, aBit) then begin
+    baseName:=Copy(aPath, 1, LastDelimiter('[', aPath)-1);
+    //sem a lista nao ha' como saber: carrega (so' na primeira vez; depois
+    //LoadLGXTagList volta logo, a lista ja' esta' completa)
+    //without the list there is no way to know: load it (only the first time;
+    //after that LoadLGXTagList returns at once, the list is complete)
+    if aLoadList and not FindPLCTag(baseName, t) then
+      LoadLGXTagList;
+    if IsBoolArray(baseName) then begin
+      aReadPath:=wordPath;
+      exit(true);
+    end;
   end;
 
   aReadPath:=aPath;
@@ -5416,7 +5441,7 @@ begin
   esize:=-1;
   //num endereco de bit le-se o inteiro que o contem
   //on a bit address the integer holding it is read
-  ResolveBitAddress(tagrec.Path, readPath, bitNo);
+  ResolveBitAddress(tagrec.Path, readPath, bitNo, true);
 
   try
     FLGXGlobalMutex.Enter;
@@ -5580,7 +5605,7 @@ begin
 
   //um bit: Read-Modify-Write no inteiro que o contem, sem tocar nos outros bits
   //a bit: Read-Modify-Write on the integer holding it, without touching the other bits
-  if ResolveBitAddress(tagrec.Path, bitPath, bitNo) then begin
+  if ResolveBitAddress(tagrec.Path, bitPath, bitNo, true) then begin
     Result:=WriteBit(bitPath, bitNo, Values[0]<>0);
     if (Result=ioOk) and FTagList.Find(tagrec.Path.ToLower,idx) then begin
       SetLength(bitValues, Max(tagrec.Size,1));
